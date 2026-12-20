@@ -1,7 +1,10 @@
 import 'dart:math';
+import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:maplibre/maplibre.dart';
+import 'package:bina_karti/backend_api.dart';
 
 void main() {
   runApp(const BinaKartiApp());
@@ -24,14 +27,72 @@ class AppColors {
   static const muted = Color(0xFF75695F);
 }
 
-class BinaKartiApp extends StatelessWidget {
+class BinaKartiApp extends StatefulWidget {
   const BinaKartiApp({super.key});
+
+  static final navigatorKey = GlobalKey<NavigatorState>();
+
+  @override
+  State<BinaKartiApp> createState() => _BinaKartiAppState();
+}
+
+class _BinaKartiAppState extends State<BinaKartiApp>
+    with WidgetsBindingObserver {
+  Timer? _eventTimer;
+  int _lastEventId = 0;
+  String? _openedIncident;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _pollEvents();
+    _eventTimer =
+        Timer.periodic(const Duration(seconds: 3), (_) => _pollEvents());
+  }
+
+  @override
+  void dispose() {
+    _eventTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _pollEvents();
+  }
+
+  Future<void> _pollEvents() async {
+    try {
+      final result = await BackendApi.pollEvents(_lastEventId);
+      _lastEventId = (result['last_id'] as num?)?.toInt() ?? _lastEventId;
+      final events = (result['events'] as List? ?? const []);
+      for (final raw in events) {
+        final event = Map<String, dynamic>.from(raw as Map);
+        if (event['kind'] != 'earthquake_started') continue;
+        final incidentId = event['incident_id'] as String;
+        if (_openedIncident == incidentId) continue;
+        _openedIncident = incidentId;
+        await BackendApi.setIncident(incidentId);
+        final navigator = BinaKartiApp.navigatorKey.currentState;
+        if (navigator != null) {
+          navigator.push(MaterialPageRoute<void>(
+            builder: (_) => const EarthquakeModeScreen(),
+          ));
+        }
+      }
+    } catch (_) {
+      // Backend may be starting; the next foreground poll retries.
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: BinaKartiApp.navigatorKey,
       debugShowCheckedModeBanner: false,
-      title: 'Bina Kartı',
+      title: 'Yan Yana',
       theme: ThemeData(
         brightness: Brightness.light,
         scaffoldBackgroundColor: AppColors.background,
@@ -60,6 +121,7 @@ class WelcomeScreen extends StatefulWidget {
 class _WelcomeScreenState extends State<WelcomeScreen> {
   final _codeController = TextEditingController();
   bool _invalidCode = false;
+  bool _joining = false;
 
   @override
   void dispose() {
@@ -67,15 +129,50 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     super.dispose();
   }
 
-  void _joinApartment() {
+  Future<void> _joinApartment() async {
     if (_codeController.text.trim().length != 8) {
       setState(() => _invalidCode = true);
       return;
     }
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const PrivacyConsentScreen()),
+    final nameController = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.card,
+        title: const Text('Daireye katıl'),
+        content: TextField(
+          controller: nameController,
+          autofocus: true,
+          textCapitalization: TextCapitalization.words,
+          decoration:
+              const InputDecoration(labelText: 'Bu telefondaki kişinin adı'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Vazgeç')),
+          FilledButton(
+              onPressed: () =>
+                  Navigator.pop(dialogContext, nameController.text.trim()),
+              child: const Text('Katıl')),
+        ],
+      ),
     );
+    nameController.dispose();
+    if (name == null || name.isEmpty || !mounted) return;
+    setState(() => _joining = true);
+    try {
+      await BackendApi.join(_codeController.text, name);
+      if (!mounted) return;
+      Navigator.push(context,
+          MaterialPageRoute(builder: (_) => const PrivacyConsentScreen()));
+    } on BackendException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error.message)));
+    } finally {
+      if (mounted) setState(() => _joining = false);
+    }
   }
 
   @override
@@ -97,7 +194,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                   SizedBox(width: 8),
                   Flexible(
                     child: Text(
-                      'Demo sürümü · Örnek veriler kullanılır',
+                      'Demo · Yerel backend sunucusuna bağlı',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: AppColors.espresso, fontSize: 12),
                     ),
@@ -109,23 +206,9 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
               padding: const EdgeInsets.fromLTRB(22, 26, 22, 25),
               child: Column(
                 children: [
-                  Container(
-                    width: 76,
-                    height: 76,
-                    decoration: BoxDecoration(
-                      color: AppColors.signal.withValues(alpha: .1),
-                      borderRadius: BorderRadius.circular(23),
-                    ),
-                    child: const Icon(Icons.apartment_rounded,
-                        color: AppColors.signal, size: 43),
-                  ),
-                  const SizedBox(height: 11),
-                  const Text('Bina Kartı',
-                      style: TextStyle(
-                          color: AppColors.espresso,
-                          fontSize: 31,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -.8)),
+                  Image.asset('assets/yan_yana_logo.png',
+                      width: 250, height: 73, fit: BoxFit.contain),
+                  const SizedBox(height: 16),
                   const SizedBox(height: 5),
                   const Text(
                     'Depremde komşun nereye bakacağını bilsin.',
@@ -196,11 +279,14 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                           width: double.infinity,
                           height: 52,
                           child: FilledButton.icon(
-                            onPressed: _codeController.text.trim().length == 8
+                            onPressed: !_joining &&
+                                    _codeController.text.trim().length == 8
                                 ? _joinApartment
                                 : null,
                             icon: const Icon(Icons.arrow_forward_rounded),
-                            label: const Text('Daireme katıl'),
+                            label: Text(_joining
+                                ? 'Sunucuya bağlanıyor…'
+                                : 'Daireme katıl'),
                             style: FilledButton.styleFrom(
                               backgroundColor: AppColors.espresso,
                               foregroundColor: Colors.white,
@@ -221,7 +307,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                         const SizedBox(height: 4),
                         const Center(
                           child: Text(
-                              'Kod doğrulaması demo sürümünde simüle edilir.',
+                              'Kod bina yöneticisinin oluşturduğu sunucuda doğrulanır.',
                               style: TextStyle(
                                   color: AppColors.muted, fontSize: 9)),
                         ),
@@ -471,6 +557,16 @@ class ManagerAccessScreen extends StatefulWidget {
 class _ManagerAccessScreenState extends State<ManagerAccessScreen> {
   final _email = TextEditingController();
   final _formKey = GlobalKey<FormState>();
+  bool _checkingSavedBuilding = true;
+  List<String> _savedBuildingIds = [];
+  List<Map<String, dynamic>> _savedBuildings = [];
+  String? _savedBuildingError;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSavedBuilding();
+  }
 
   @override
   void dispose() {
@@ -478,17 +574,149 @@ class _ManagerAccessScreenState extends State<ManagerAccessScreen> {
     super.dispose();
   }
 
-  void _continue(String method) {
-    if (method == 'E-posta' && !_formKey.currentState!.validate()) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-          content:
-              Text('$method demo girişi · Hesap doğrulaması bağlı değil.')),
+  Future<void> _loadSavedBuilding() async {
+    final ids = await BackendApi.managerBuildingIds();
+    if (!mounted) return;
+    setState(() {
+      _savedBuildingIds = ids;
+      _checkingSavedBuilding = false;
+    });
+    if (ids.isNotEmpty) await _refreshSavedBuildings();
+  }
+
+  Future<void> _refreshSavedBuildings() async {
+    final buildings = <Map<String, dynamic>>[];
+    String? errorMessage;
+    for (final id in _savedBuildingIds) {
+      try {
+        buildings.add(await BackendApi.building(id));
+      } on BackendException catch (error) {
+        errorMessage ??= error.message;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _savedBuildings = buildings;
+      _savedBuildingError = errorMessage;
+    });
+  }
+
+  void _openSavedBuilding(Map<String, dynamic> building) {
+    final buildingId = building['id']?.toString();
+    if (buildingId == null) return;
+    final apartments = (building['apartments'] as List? ?? const []).map((raw) {
+      final row = Map<String, dynamic>.from(raw as Map);
+      return ApartmentUnit(
+        floor: int.tryParse(row['floor'].toString()) ?? 0,
+        number: int.tryParse(row['number'].toString()) ?? 0,
+        code: row['join_code']?.toString() ?? '',
+      )..backendId = row['id']?.toString();
+    }).toList();
+    Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ManagerCodeScreen(
+          buildingName: building['name']?.toString() ?? 'Binam',
+          address: building['address']?.toString() ?? '',
+          apartments: apartments,
+          existingBuildingId: buildingId,
+        ),
+      ),
     );
-    Navigator.push(
+  }
+
+  Map<String, dynamic>? _buildingForId(String id) {
+    for (final building in _savedBuildings) {
+      if (building['id']?.toString() == id) return building;
+    }
+    return null;
+  }
+
+  Widget _savedBuildingCard(String id) {
+    final building = _buildingForId(id);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(17),
+        border: Border.all(color: const Color(0xFFD8D0C3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Kayıtlı bina',
+              style: TextStyle(
+                  color: AppColors.espresso, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 7),
+          Text(
+            building?['name']?.toString() ??
+                (_savedBuildingError == null
+                    ? 'Bina bilgileri yükleniyor…'
+                    : 'Sunucuya bağlanılamadı.'),
+            style: const TextStyle(color: AppColors.espresso, fontSize: 17),
+          ),
+          if (building?['address'] != null) ...[
+            const SizedBox(height: 3),
+            Text(building!['address'].toString(),
+                style: const TextStyle(color: AppColors.muted, fontSize: 12)),
+          ],
+          if (building == null && _savedBuildingError != null) ...[
+            const SizedBox(height: 7),
+            Text(_savedBuildingError!,
+                style: const TextStyle(color: AppColors.missing, fontSize: 12)),
+            TextButton.icon(
+              onPressed: _refreshSavedBuildings,
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Yeniden dene'),
+            ),
+          ],
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed:
+                  building == null ? null : () => _openSavedBuilding(building),
+              icon: const Icon(Icons.apartment_rounded),
+              label: const Text('Bu binaya gir'),
+              style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.espresso,
+                  foregroundColor: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _addBuilding() {
+    Navigator.push<void>(
       context,
       MaterialPageRoute(builder: (_) => const BuildingLocationScreen()),
     );
+  }
+
+  void _continue(String method) {
+    if (method == 'E-posta' && !_formKey.currentState!.validate()) return;
+    if (_savedBuildingIds.isNotEmpty) {
+      final building = _buildingForId(_savedBuildingIds.last);
+      if (building != null) {
+        _openSavedBuilding(building);
+      } else {
+        _refreshSavedBuildings();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('Kayıtlı binayı açmak için sunucuya bağlan.')),
+        );
+      }
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+          content:
+              Text('$method demo girişi · Yeni bina kurulumuna geçiliyor.')),
+    );
+    _addBuilding();
   }
 
   @override
@@ -532,116 +760,136 @@ class _ManagerAccessScreenState extends State<ManagerAccessScreen> {
                 style: TextStyle(
                     color: AppColors.muted, fontSize: 14, height: 1.45)),
             const SizedBox(height: 21),
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: AppColors.card,
-                borderRadius: BorderRadius.circular(17),
-                border: Border.all(color: const Color(0xFFD8D0C3)),
+            if (_checkingSavedBuilding)
+              const Center(child: CircularProgressIndicator()),
+            if (_savedBuildingIds.isNotEmpty) ...[
+              for (final id in _savedBuildingIds) _savedBuildingCard(id),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _addBuilding,
+                  icon: const Icon(Icons.add_home_work_outlined),
+                  label: const Text('Yeni bina ekle'),
+                  style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.espresso),
+                ),
               ),
-              child: Form(
-                key: _formKey,
-                child: Column(children: [
-                  OutlinedButton.icon(
-                    onPressed: () => _continue('Google'),
-                    icon: const Icon(Icons.g_mobiledata_rounded, size: 27),
-                    label: const Text('Google hesabıyla devam et'),
-                    style: _socialStyle(),
-                  ),
-                  const SizedBox(height: 10),
-                  OutlinedButton.icon(
-                    onPressed: () => _continue('Apple'),
-                    icon: const Icon(Icons.apple_rounded, size: 21),
-                    label: const Text('Apple hesabıyla devam et'),
-                    style: _socialStyle(),
-                  ),
-                  const SizedBox(height: 17),
-                  const Row(children: [
-                    Expanded(child: Divider(color: Color(0xFFD3CABB))),
-                    Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 10),
-                        child: Text('ya da e-postayla',
+            ],
+            if (!_checkingSavedBuilding && _savedBuildingIds.isEmpty) ...[
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: AppColors.card,
+                  borderRadius: BorderRadius.circular(17),
+                  border: Border.all(color: const Color(0xFFD8D0C3)),
+                ),
+                child: Form(
+                  key: _formKey,
+                  child: Column(children: [
+                    OutlinedButton.icon(
+                      onPressed: () => _continue('Google'),
+                      icon: const Icon(Icons.g_mobiledata_rounded, size: 27),
+                      label: const Text('Google hesabıyla devam et'),
+                      style: _socialStyle(),
+                    ),
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      onPressed: () => _continue('Apple'),
+                      icon: const Icon(Icons.apple_rounded, size: 21),
+                      label: const Text('Apple hesabıyla devam et'),
+                      style: _socialStyle(),
+                    ),
+                    const SizedBox(height: 17),
+                    const Row(children: [
+                      Expanded(child: Divider(color: Color(0xFFD3CABB))),
+                      Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 10),
+                          child: Text('ya da e-postayla',
+                              style: TextStyle(
+                                  color: AppColors.muted, fontSize: 12))),
+                      Expanded(child: Divider(color: Color(0xFFD3CABB))),
+                    ]),
+                    const SizedBox(height: 16),
+                    const Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text('E-posta adresin',
                             style: TextStyle(
-                                color: AppColors.muted, fontSize: 12))),
-                    Expanded(child: Divider(color: Color(0xFFD3CABB))),
+                                color: AppColors.espresso,
+                                fontWeight: FontWeight.w600))),
+                    const SizedBox(height: 8),
+                    TextFormField(
+                      controller: _email,
+                      keyboardType: TextInputType.emailAddress,
+                      decoration: const InputDecoration(
+                        hintText: 'ad@ornek.com',
+                        prefixIcon: Icon(Icons.mail_outline_rounded),
+                        filled: true,
+                        fillColor: AppColors.background,
+                      ),
+                      validator: (value) => value != null &&
+                              RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                                  .hasMatch(value.trim())
+                          ? null
+                          : 'Geçerli bir e-posta adresi gir.',
+                    ),
+                    const SizedBox(height: 11),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 50,
+                      child: FilledButton.icon(
+                        onPressed: () => _continue('E-posta'),
+                        icon: const Icon(Icons.arrow_forward_rounded),
+                        label: const Text('Bağlantı gönder'),
+                        style: FilledButton.styleFrom(
+                            backgroundColor: AppColors.espresso,
+                            foregroundColor: Colors.white),
+                      ),
+                    ),
+                    const SizedBox(height: 9),
+                    const Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                            'Şifre yok; e-postana gelen bağlantıyla girersin.',
+                            style: TextStyle(
+                                color: AppColors.muted, fontSize: 11))),
                   ]),
-                  const SizedBox(height: 16),
-                  const Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text('E-posta adresin',
+                ),
+              ),
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(15),
+                decoration: BoxDecoration(
+                    color: AppColors.card,
+                    borderRadius: BorderRadius.circular(15),
+                    border: Border.all(color: const Color(0xFFD8D0C3))),
+                child: const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Gizlilik ve yetki',
                           style: TextStyle(
                               color: AppColors.espresso,
-                              fontWeight: FontWeight.w600))),
-                  const SizedBox(height: 8),
-                  TextFormField(
-                    controller: _email,
-                    keyboardType: TextInputType.emailAddress,
-                    decoration: const InputDecoration(
-                      hintText: 'ad@ornek.com',
-                      prefixIcon: Icon(Icons.mail_outline_rounded),
-                      filled: true,
-                      fillColor: AppColors.background,
-                    ),
-                    validator: (value) => value != null &&
-                            RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
-                                .hasMatch(value.trim())
-                        ? null
-                        : 'Geçerli bir e-posta adresi gir.',
-                  ),
-                  const SizedBox(height: 11),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: FilledButton.icon(
-                      onPressed: () => _continue('E-posta'),
-                      icon: const Icon(Icons.arrow_forward_rounded),
-                      label: const Text('Bağlantı gönder'),
-                      style: FilledButton.styleFrom(
-                          backgroundColor: AppColors.espresso,
-                          foregroundColor: Colors.white),
-                    ),
-                  ),
-                  const SizedBox(height: 9),
-                  const Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                          'Şifre yok; e-postana gelen bağlantıyla girersin.',
-                          style:
-                              TextStyle(color: AppColors.muted, fontSize: 11))),
-                ]),
-              ),
-            ),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.all(15),
-              decoration: BoxDecoration(
-                  color: AppColors.card,
-                  borderRadius: BorderRadius.circular(15),
-                  border: Border.all(color: const Color(0xFFD8D0C3))),
-              child: const Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Gizlilik ve yetki',
-                        style: TextStyle(
-                            color: AppColors.espresso,
-                            fontWeight: FontWeight.bold)),
-                    SizedBox(height: 5),
-                    Text(
-                        'Hangi dairenin katıldığını görürsün. Kimin hangi odada uyuduğunu göremezsin.',
-                        style: TextStyle(
-                            color: AppColors.muted, fontSize: 12, height: 1.4)),
-                    SizedBox(height: 12),
-                    Row(children: [
-                      Expanded(child: _ManagerBenefit('Krokini kur', '~10 dk')),
-                      Expanded(
-                          child:
-                              _ManagerBenefit('Kodları dağıt', 'her daireye')),
-                      Expanded(
-                          child:
-                              _ManagerBenefit('Bina kontrolü', 'tek dokunuş')),
+                              fontWeight: FontWeight.bold)),
+                      SizedBox(height: 5),
+                      Text(
+                          'Hangi dairenin katıldığını görürsün. Kimin hangi odada uyuduğunu göremezsin.',
+                          style: TextStyle(
+                              color: AppColors.muted,
+                              fontSize: 12,
+                              height: 1.4)),
+                      SizedBox(height: 12),
+                      Row(children: [
+                        Expanded(
+                            child: _ManagerBenefit('Krokini kur', '~10 dk')),
+                        Expanded(
+                            child: _ManagerBenefit(
+                                'Kodları dağıt', 'her daireye')),
+                        Expanded(
+                            child: _ManagerBenefit(
+                                'Bina kontrolü', 'tek dokunuş')),
+                      ]),
                     ]),
-                  ]),
-            ),
+              ),
+            ],
             const SizedBox(height: 12),
             const Center(
                 child: Text('Demo · Giriş ve e-posta bağlantısı bağlı değil',
@@ -1129,8 +1377,10 @@ class BuildingSketchScreen extends StatefulWidget {
 }
 
 class _BuildingSketchScreenState extends State<BuildingSketchScreen> {
+  static const _planChannel = MethodChannel('bina_karti/plan');
   final _random = Random.secure();
-  late List<ApartmentUnit> _apartments;
+  List<ApartmentUnit> _apartments = [];
+  String? _planUri;
   int _floorCount = 6;
   List<int> _unitsByFloor = List<int>.filled(6, 2);
   int _selectedFloor = 3;
@@ -1144,45 +1394,89 @@ class _BuildingSketchScreenState extends State<BuildingSketchScreen> {
 
   void _buildUnits() {
     const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    _apartments = [];
+    final previous = <String, ApartmentUnit>{};
+    for (var i = 0; i < _apartments.length; i++) {
+      final unit = _apartments[i];
+      final sameFloor =
+          _apartments.take(i).where((item) => item.floor == unit.floor).length;
+      previous['${unit.floor}:${sameFloor + 1}'] = unit;
+    }
+    final nextApartments = <ApartmentUnit>[];
     if (_unitsByFloor.length != _floorCount) {
       _unitsByFloor = List<int>.generate(_floorCount, (_) => 2);
     }
     var nextNumber = 1;
     for (var floor = 1; floor <= _floorCount; floor++) {
       for (var n = 1; n <= _unitsByFloor[floor - 1]; n++) {
-        _apartments.add(ApartmentUnit(
-            floor: floor,
-            number: nextNumber++,
-            code: List.generate(
-                8, (_) => alphabet[_random.nextInt(alphabet.length)]).join(),
-            orientation: n == 1 ? 'Arka / bahçe' : 'Sokak'));
+        final existing = previous['$floor:$n'];
+        final number = nextNumber++;
+        if (existing != null) {
+          existing.number = number;
+          nextApartments.add(existing);
+        } else {
+          nextApartments.add(ApartmentUnit(
+              floor: floor,
+              number: number,
+              code: List.generate(
+                  8, (_) => alphabet[_random.nextInt(alphabet.length)]).join(),
+              orientation: n == 1 ? 'Arka / bahçe' : 'Sokak'));
+        }
       }
     }
+    _apartments = nextApartments;
     final selectedOnFloor = _apartments.where((a) => a.floor == _selectedFloor);
-    _selectedApartmentNumber = selectedOnFloor.first.number;
+    _selectedApartmentNumber = selectedOnFloor.isNotEmpty
+        ? selectedOnFloor.first.number
+        : _apartments.first.number;
+    _selectedFloor = _apartments
+        .firstWhere((apartment) => apartment.number == _selectedApartmentNumber)
+        .floor;
+  }
+
+  void _addFloor() {
+    if (_floorCount >= 40) return;
+    setState(() {
+      _floorCount++;
+      _unitsByFloor.add(2);
+      _selectedFloor = _floorCount;
+      _buildUnits();
+    });
+  }
+
+  void _removeTopFloor() {
+    if (_floorCount <= 1) return;
+    setState(() {
+      _floorCount--;
+      _unitsByFloor.removeLast();
+      _selectedFloor = min(_selectedFloor, _floorCount);
+      _buildUnits();
+    });
+  }
+
+  void _changeApartmentCount(int floor, int delta) {
+    final index = floor - 1;
+    final next = _unitsByFloor[index] + delta;
+    if (next < 1 || next > 20) return;
+    setState(() {
+      _unitsByFloor[index] = next;
+      _selectedFloor = floor;
+      _buildUnits();
+    });
   }
 
   ApartmentUnit get _selected => _apartments
       .firstWhere((apartment) => apartment.number == _selectedApartmentNumber);
 
-  Future<void> _configureBuilding() async {
-    final result = await Navigator.push<BuildingFloorPlan>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => BuildingFloorConfigScreen(
-          floorCount: _floorCount,
-          unitsByFloor: List<int>.from(_unitsByFloor),
-        ),
-      ),
-    );
-    if (result == null || !mounted) return;
-    setState(() {
-      _floorCount = result.floorCount;
-      _unitsByFloor = result.unitsByFloor;
-      _selectedFloor = _floorCount;
-      _buildUnits();
-    });
+  Future<void> _pickPlan() async {
+    try {
+      final uri = await _planChannel.invokeMethod<String>('pickPlanImage');
+      if (uri != null && mounted) setState(() => _planUri = uri);
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message ?? 'Plan seçilemedi.')),
+      );
+    }
   }
 
   @override
@@ -1218,12 +1512,37 @@ class _BuildingSketchScreenState extends State<BuildingSketchScreen> {
                   ),
                 ]),
                 const SizedBox(height: 7),
+                const Text('DİNAMİK BİNA DÜZENLEYİCİ · EKRAN 4',
+                    style: TextStyle(
+                        color: AppColors.signal,
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: .5)),
+                const SizedBox(height: 5),
                 const Text('Binanın krokisi',
                     style: TextStyle(
                         color: AppColors.espresso,
                         fontSize: 26,
                         fontWeight: FontWeight.w800)),
-                const SizedBox(height: 11),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                        color: AppColors.card,
+                        borderRadius: BorderRadius.circular(22),
+                        border: Border.all(color: const Color(0xFFD8D0C3))),
+                    child: Text(
+                        '$_floorCount kat · toplam ${_apartments.length} daire',
+                        style: const TextStyle(
+                            color: AppColors.espresso,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold)),
+                  ),
+                ),
+                const SizedBox(height: 10),
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
@@ -1249,19 +1568,76 @@ class _BuildingSketchScreenState extends State<BuildingSketchScreen> {
                         ])),
                   ]),
                 ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                      color: AppColors.card,
+                      borderRadius: BorderRadius.circular(15),
+                      border: Border.all(color: const Color(0xFFD8D0C3))),
+                  child: Row(children: [
+                    Expanded(
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('RESMÎ MİMARİ PLAN / KROKİ',
+                                style: TextStyle(
+                                    color: AppColors.signal,
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.bold,
+                                    letterSpacing: .4)),
+                            const SizedBox(height: 5),
+                            Text(
+                                _planUri == null
+                                    ? 'Bina krokisi yükle (isteğe bağlı)'
+                                    : 'Plan görseli seçildi',
+                                style: const TextStyle(
+                                    color: AppColors.espresso,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.bold)),
+                            const SizedBox(height: 3),
+                            Text(
+                                _planUri == null
+                                    ? 'JPG, PNG veya WebP biçimindeki planı seç.'
+                                    : _planUri!.split('/').last,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    color: AppColors.muted,
+                                    fontSize: 10,
+                                    height: 1.35)),
+                          ]),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.icon(
+                      onPressed: _pickPlan,
+                      icon: const Icon(Icons.upload_file_rounded, size: 16),
+                      label: Text(_planUri == null ? 'Plan yükle' : 'Değiştir'),
+                      style: FilledButton.styleFrom(
+                          backgroundColor: AppColors.espresso,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 12),
+                          textStyle: const TextStyle(fontSize: 10)),
+                    ),
+                  ]),
+                ),
                 const SizedBox(height: 15),
                 Row(children: [
-                  Expanded(
-                      child: Text(
-                          '$_floorCount kat · ${_apartments.length} daire toplam',
-                          style: const TextStyle(
+                  const Expanded(
+                      child: Text('Kat & daire yapısı',
+                          style: TextStyle(
                               color: AppColors.espresso,
                               fontWeight: FontWeight.bold,
                               fontSize: 14))),
                   TextButton.icon(
-                      onPressed: _configureBuilding,
-                      icon: const Icon(Icons.edit_outlined, size: 15),
-                      label: const Text('Düzenle')),
+                      onPressed: _addFloor,
+                      icon: const Icon(Icons.add_rounded, size: 16),
+                      label: const Text('Yeni kat ekle')),
+                  IconButton(
+                      tooltip: 'Son katı çıkar',
+                      onPressed: _floorCount > 1 ? _removeTopFloor : null,
+                      icon: const Icon(Icons.remove_circle_outline_rounded)),
                 ]),
                 Container(
                   padding: const EdgeInsets.fromLTRB(10, 13, 10, 12),
@@ -1274,52 +1650,100 @@ class _BuildingSketchScreenState extends State<BuildingSketchScreen> {
                       Padding(
                         padding: const EdgeInsets.only(bottom: 5),
                         child: Row(children: [
-                          SizedBox(
-                              width: 24,
-                              child: Text('$floor',
-                                  style: const TextStyle(
-                                      color: AppColors.muted, fontSize: 11))),
-                          ..._apartments
-                              .where((unit) => unit.floor == floor)
-                              .map((unit) {
-                            final isSelected =
-                                unit.number == _selectedApartmentNumber;
-                            return Expanded(
-                              child: Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 3),
-                                child: InkWell(
-                                  onTap: () => setState(() {
-                                    _selectedFloor = floor;
-                                    _selectedApartmentNumber = unit.number;
-                                  }),
-                                  child: Container(
-                                    height: 34,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                        color: isSelected
-                                            ? AppColors.espresso
-                                            : AppColors.background,
-                                        border: Border.all(
+                          Container(
+                            width: 29,
+                            height: 29,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                                color: AppColors.espresso,
+                                borderRadius: BorderRadius.circular(8)),
+                            child: Text('$floor',
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold)),
+                          ),
+                          IconButton(
+                              visualDensity: VisualDensity.compact,
+                              onPressed: _unitsByFloor[floor - 1] > 1
+                                  ? () => _changeApartmentCount(floor, -1)
+                                  : null,
+                              icon: const Icon(Icons.remove_circle_outline,
+                                  size: 18)),
+                          IconButton(
+                              visualDensity: VisualDensity.compact,
+                              onPressed: _unitsByFloor[floor - 1] < 20
+                                  ? () => _changeApartmentCount(floor, 1)
+                                  : null,
+                              icon: const Icon(Icons.add_circle_outline,
+                                  size: 18)),
+                          const SizedBox(width: 2),
+                          Expanded(
+                            child: SizedBox(
+                              height: 59,
+                              child: ListView(
+                                scrollDirection: Axis.horizontal,
+                                children: _apartments
+                                    .where((unit) => unit.floor == floor)
+                                    .map((unit) {
+                                  final isSelected =
+                                      unit.number == _selectedApartmentNumber;
+                                  return Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(9),
+                                      onTap: () => setState(() {
+                                        _selectedFloor = floor;
+                                        _selectedApartmentNumber = unit.number;
+                                      }),
+                                      child: Container(
+                                        width: 106,
+                                        alignment: Alignment.center,
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 5, vertical: 4),
+                                        decoration: BoxDecoration(
                                             color: isSelected
-                                                ? AppColors.signal
-                                                : AppColors.espresso),
-                                        borderRadius: BorderRadius.circular(7)),
-                                    child: Text(
-                                        isSelected
-                                            ? '${unit.number} · seçili'
-                                            : '${unit.number}',
-                                        style: TextStyle(
-                                            color: isSelected
-                                                ? Colors.white
-                                                : AppColors.espresso,
-                                            fontSize: 10,
-                                            fontWeight: FontWeight.w600)),
-                                  ),
-                                ),
+                                                ? AppColors.espresso
+                                                : AppColors.background,
+                                            border: Border.all(
+                                                color: isSelected
+                                                    ? AppColors.signal
+                                                    : const Color(0xFFD8D0C3),
+                                                width: isSelected ? 1.7 : 1),
+                                            borderRadius:
+                                                BorderRadius.circular(9)),
+                                        child: Column(
+                                            mainAxisAlignment:
+                                                MainAxisAlignment.center,
+                                            children: [
+                                              Text(unit.roomType,
+                                                  style: TextStyle(
+                                                      color: isSelected
+                                                          ? Colors.white
+                                                          : AppColors.espresso,
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.bold)),
+                                              Text(
+                                                  unit.orientation == 'Sokak'
+                                                      ? 'Sokak · D${unit.number}'
+                                                      : 'Arka · D${unit.number}',
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                      color: isSelected
+                                                          ? const Color(
+                                                              0xFFE5D9CE)
+                                                          : AppColors.muted,
+                                                      fontSize: 9)),
+                                            ]),
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
                               ),
-                            );
-                          }),
+                            ),
+                          ),
                         ]),
                       ),
                     const Divider(color: AppColors.espresso, height: 10),
@@ -1361,8 +1785,41 @@ class _BuildingSketchScreenState extends State<BuildingSketchScreen> {
                                 color: AppColors.espresso,
                                 fontWeight: FontWeight.bold)),
                         const SizedBox(height: 10),
+                        const Text('DAİRE ADI / KAPI NO',
+                            style: TextStyle(
+                                color: AppColors.muted,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold)),
+                        const SizedBox(height: 5),
+                        TextFormField(
+                          key: ValueKey('apartment-name-${selected.number}'),
+                          initialValue: selected.apartmentName.isEmpty
+                              ? '$_selectedFloor. kat D${selected.number}'
+                              : selected.apartmentName,
+                          onChanged: (value) => selected.apartmentName = value,
+                          decoration: const InputDecoration(
+                            filled: true,
+                            fillColor: AppColors.background,
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        const Text('DAİRE TİPİ',
+                            style: TextStyle(
+                                color: AppColors.muted,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold)),
+                        const SizedBox(height: 5),
                         Wrap(spacing: 7, runSpacing: 6, children: [
-                          for (final type in ['1+1', '2+1', '3+1', '4+1'])
+                          for (final type in [
+                            '1+1',
+                            '2+1',
+                            '3+1',
+                            '4+1',
+                            'Stüdyo',
+                            'Dükkan'
+                          ])
                             ChoiceChip(
                               label: Text(type),
                               selected: selected.roomType == type,
@@ -1377,6 +1834,12 @@ class _BuildingSketchScreenState extends State<BuildingSketchScreen> {
                             ),
                         ]),
                         const SizedBox(height: 7),
+                        const Text('CEPHE',
+                            style: TextStyle(
+                                color: AppColors.muted,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold)),
+                        const SizedBox(height: 5),
                         Row(children: [
                           Expanded(
                             child: OutlinedButton.icon(
@@ -1399,6 +1862,29 @@ class _BuildingSketchScreenState extends State<BuildingSketchScreen> {
                                   selected.orientation == 'Sokak'),
                             ),
                           ),
+                        ]),
+                        const SizedBox(height: 9),
+                        Row(children: [
+                          Expanded(
+                              child: Text(
+                                  'Otomatik kod önizleme: ${selected.code}',
+                                  style: const TextStyle(
+                                      color: AppColors.muted, fontSize: 10))),
+                          TextButton(
+                              onPressed: () => setState(() {
+                                    _apartments.remove(selected);
+                                    final units =
+                                        _unitsByFloor[selected.floor - 1];
+                                    if (units > 1) {
+                                      _unitsByFloor[selected.floor - 1]--;
+                                      _buildUnits();
+                                    } else {
+                                      _apartments.add(selected);
+                                    }
+                                  }),
+                              style: TextButton.styleFrom(
+                                  foregroundColor: AppColors.help),
+                              child: const Text('Daireyi sil')),
                         ]),
                       ]),
                 ),
@@ -1446,20 +1932,113 @@ class ManagerCodeScreen extends StatefulWidget {
   final String buildingName;
   final String address;
   final List<ApartmentUnit> apartments;
+  final String? existingBuildingId;
   const ManagerCodeScreen(
       {super.key,
       required this.buildingName,
       required this.address,
-      required this.apartments});
+      required this.apartments,
+      this.existingBuildingId});
 
   @override
   State<ManagerCodeScreen> createState() => _ManagerCodeScreenState();
 }
 
 class _ManagerCodeScreenState extends State<ManagerCodeScreen> {
-  final _random = Random.secure();
-  final Set<int> _joined = {};
-  static const _alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  final Set<String> _joined = {};
+  String? _buildingId;
+  String? _saveError;
+  bool _saving = true;
+  Timer? _refreshTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _saveBuilding();
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _saveBuilding() async {
+    try {
+      if (widget.existingBuildingId != null) {
+        _buildingId = widget.existingBuildingId;
+        await _refreshJoinCounts();
+        _refreshTimer = Timer.periodic(
+            const Duration(seconds: 3), (_) => _refreshJoinCounts());
+        return;
+      }
+      final result = await BackendApi.createBuilding(
+        name: widget.buildingName,
+        address: widget.address,
+        apartments: widget.apartments
+            .map((unit) => {
+                  'floor': unit.floor,
+                  'number': unit.number.toString(),
+                })
+            .toList(),
+      );
+      _buildingId = result['id'] as String;
+      await BackendApi.saveManagerBuilding(_buildingId!);
+      final rows = result['apartments'] as List? ?? const [];
+      for (var i = 0; i < rows.length && i < widget.apartments.length; i++) {
+        final row = Map<String, dynamic>.from(rows[i] as Map);
+        widget.apartments[i]
+          ..backendId = row['id'] as String
+          ..code = row['code'] as String;
+      }
+      _refreshJoinCounts();
+      _refreshTimer = Timer.periodic(
+          const Duration(seconds: 3), (_) => _refreshJoinCounts());
+    } catch (error) {
+      _saveError = error.toString();
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _refreshJoinCounts() async {
+    final id = _buildingId;
+    if (id == null) return;
+    try {
+      final result = await BackendApi.building(id);
+      final rows = result['apartments'] as List? ?? const [];
+      if (!mounted) return;
+      setState(() {
+        _joined
+          ..clear()
+          ..addAll(rows
+              .map((row) => Map<String, dynamic>.from(row as Map))
+              .where((row) => (row['joined_count'] as num? ?? 0) > 0)
+              .map((row) => '${row['floor']}|${row['number']}'));
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _simulate() async {
+    final id = _buildingId;
+    if (id == null) return;
+    try {
+      final result = await BackendApi.simulate(id);
+      await BackendApi.setIncident(result['id'] as String);
+      if (mounted) {
+        Navigator.push<void>(
+            context,
+            MaterialPageRoute(
+                builder: (_) => ManagerIncidentStatusScreen(
+                    buildingId: id, incidentId: result['id'] as String)));
+      }
+    } on BackendException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    }
+  }
 
   void _copy(ApartmentUnit unit) {
     Clipboard.setData(ClipboardData(text: unit.code));
@@ -1468,10 +2047,15 @@ class _ManagerCodeScreenState extends State<ManagerCodeScreen> {
   }
 
   void _renew(ApartmentUnit unit) {
-    setState(() {
-      unit.code =
-          List.generate(8, (_) => _alphabet[_random.nextInt(_alphabet.length)])
-              .join();
+    final id = unit.backendId;
+    if (id == null) return;
+    BackendApi.renewCode(id).then((result) {
+      if (mounted) setState(() => unit.code = result['code'] as String);
+    }).catchError((error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
     });
   }
 
@@ -1490,6 +2074,17 @@ class _ManagerCodeScreenState extends State<ManagerCodeScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(18, 8, 18, 25),
           children: [
+            if (_saving) const LinearProgressIndicator(),
+            if (_saveError != null)
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                    color: const Color(0xFFFFE9DE),
+                    borderRadius: BorderRadius.circular(10)),
+                child: Text('Backend kaydı başarısız: $_saveError',
+                    style: const TextStyle(color: AppColors.missing)),
+              ),
             Row(children: [
               Expanded(
                   child: Column(
@@ -1574,15 +2169,10 @@ class _ManagerCodeScreenState extends State<ManagerCodeScreen> {
                           fontSize: 17,
                           fontWeight: FontWeight.bold))),
               TextButton(
-                  onPressed: () => setState(() {
-                        if (_joined.length < total) {
-                          _joined.add(_joined.length + 1);
-                        }
-                      }),
-                  child: const Text('Demo katılım ekle')),
+                  onPressed: _refreshJoinCounts, child: const Text('Yenile')),
             ]),
             ...widget.apartments.map((unit) {
-              final joined = _joined.contains(unit.number);
+              final joined = _joined.contains('${unit.floor}|${unit.number}');
               return Container(
                 margin: const EdgeInsets.only(bottom: 9),
                 padding: const EdgeInsets.all(12),
@@ -1666,11 +2256,7 @@ class _ManagerCodeScreenState extends State<ManagerCodeScreen> {
             SizedBox(
               height: 51,
               child: FilledButton.icon(
-                onPressed: () => Navigator.push<void>(
-                  context,
-                  MaterialPageRoute(
-                      builder: (_) => const EarthquakeModeScreen()),
-                ),
+                onPressed: _buildingId == null ? null : _simulate,
                 icon: const Icon(Icons.campaign_outlined),
                 label: const Text('Bina tatbikatı başlat'),
                 style: FilledButton.styleFrom(
@@ -1679,7 +2265,8 @@ class _ManagerCodeScreenState extends State<ManagerCodeScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            const Text('Kodlar bu demo oturumunda bellekte tutulur.',
+            const Text(
+                'Kodlar sunucuya kaydedildi. Aynı daire kodunu iki sakin kendi telefonunda kullanabilir.',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: AppColors.muted, fontSize: 10)),
           ],
@@ -2016,7 +2603,7 @@ class _ManagerLoginScreenState extends State<ManagerLoginScreen> {
                 Center(
                   child: Text(
                     isRegister
-                        ? 'Bina Kartı ailesine katılın ve binanızı yönetin.'
+                        ? 'Yan Yana ailesine katılın ve binanızı yönetin.'
                         : 'Binanızı yönetmek için hesabınıza giriş yapın.',
                     textAlign: TextAlign.center,
                     style: const TextStyle(
@@ -2749,11 +3336,13 @@ class _BuildingCreateScreenState extends State<BuildingCreateScreen> {
 
 class ApartmentUnit {
   final int floor;
-  final int number;
+  int number;
   String code;
   String orientation;
   String roomDescription;
   String roomType;
+  String apartmentName;
+  String? backendId;
 
   ApartmentUnit({
     required this.floor,
@@ -2762,6 +3351,7 @@ class ApartmentUnit {
     this.orientation = 'Belirtilmedi',
     this.roomDescription = '',
     this.roomType = '2+1',
+    this.apartmentName = '',
   });
 }
 
@@ -4925,12 +5515,16 @@ class ResidentProfileUpdate {
   final String phone;
   final List<ResidentAddress> addresses;
   final String selectedAddressId;
+  final bool healthConsentGiven;
+  final List<String> healthItems;
 
   const ResidentProfileUpdate({
     required this.name,
     required this.phone,
     required this.addresses,
     required this.selectedAddressId,
+    required this.healthConsentGiven,
+    required this.healthItems,
   });
 }
 
@@ -4961,6 +5555,12 @@ class ResidentProfileScreen extends StatefulWidget {
   final String phone;
   final List<ResidentAddress> addresses;
   final String selectedAddressId;
+  final bool healthConsentGiven;
+  final List<String> healthItems;
+  final VoidCallback onSignOut;
+  final VoidCallback onDeleteData;
+  final VoidCallback onManageHousehold;
+  final VoidCallback onManageBuildings;
 
   const ResidentProfileScreen({
     super.key,
@@ -4968,6 +5568,12 @@ class ResidentProfileScreen extends StatefulWidget {
     required this.phone,
     required this.addresses,
     required this.selectedAddressId,
+    required this.healthConsentGiven,
+    required this.healthItems,
+    required this.onSignOut,
+    required this.onDeleteData,
+    required this.onManageHousehold,
+    required this.onManageBuildings,
   });
 
   @override
@@ -4979,6 +5585,12 @@ class _ResidentProfileScreenState extends State<ResidentProfileScreen> {
   late final TextEditingController _phone;
   late List<ResidentAddress> _addresses;
   late String _selectedAddressId;
+  late bool _healthConsentGiven;
+  late List<String> _healthItems;
+  bool _showAddressForm = false;
+  String _addressType = 'Yurt';
+  final _addressName = TextEditingController();
+  final _addressDetails = TextEditingController();
 
   @override
   void initState() {
@@ -4994,237 +5606,538 @@ class _ResidentProfileScreenState extends State<ResidentProfileScreen> {
             details: address.details))
         .toList();
     _selectedAddressId = widget.selectedAddressId;
+    _healthConsentGiven = widget.healthConsentGiven;
+    _healthItems = List<String>.from(widget.healthItems);
   }
 
   @override
   void dispose() {
     _name.dispose();
     _phone.dispose();
+    _addressName.dispose();
+    _addressDetails.dispose();
     super.dispose();
   }
 
-  void _addAddress() {
-    final nameController = TextEditingController();
-    final detailsController = TextEditingController();
-    var type = 'Yurt';
-    showDialog<void>(
+  void _startAddressForm() {
+    if (_addresses.length >= 2) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('En fazla iki adres ekleyebilirsin.')));
+      return;
+    }
+    setState(() {
+      _showAddressForm = true;
+      _addressType = 'Yurt';
+      _addressName.clear();
+      _addressDetails.clear();
+    });
+  }
+
+  void _saveAddress() {
+    final name = _addressName.text.trim();
+    final details = _addressDetails.text.trim();
+    if (name.isEmpty || details.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Adres adı ve adres bilgisi gerekli.')));
+      return;
+    }
+    final address = ResidentAddress(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      type: _addressType,
+      name: name,
+      details: details,
+    );
+    setState(() {
+      _addresses.add(address);
+      _selectedAddressId = address.id;
+      _showAddressForm = false;
+    });
+  }
+
+  Future<void> _editHealthConsent() async {
+    final selected = Set<String>.from(_healthItems);
+    final approved = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, updateDialog) => AlertDialog(
           backgroundColor: AppColors.background,
-          // Keep the form usable on short screens and while the keyboard is open.
-          scrollable: true,
-          title: const Text('İkinci adres ekle'),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
-            DropdownButtonFormField<String>(
-              initialValue: type,
-              decoration: const InputDecoration(labelText: 'Adres türü'),
-              items: const ['Yurt', 'İş', 'Diğer']
-                  .map((item) =>
-                      DropdownMenuItem(value: item, child: Text(item)))
-                  .toList(),
-              onChanged: (value) => updateDialog(() => type = value ?? type),
-            ),
-            const SizedBox(height: 9),
-            TextField(
-                controller: nameController,
-                decoration: const InputDecoration(
-                    labelText: 'Adres adı', hintText: 'Örn. Kampüs yurdu')),
-            const SizedBox(height: 9),
-            TextField(
-                controller: detailsController,
-                decoration: const InputDecoration(
-                    labelText: 'Adres bilgisi',
-                    hintText: 'İlçe, mahalle veya kısa tarif')),
-          ]),
+          title: const Text('Sağlık bilgisi onayı'),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Text(
+                  'Seçtiğin özel durumlar yalnızca afet anında hanen ve yetkili ekiplerle paylaşılır.'),
+              for (final item in [
+                'Yatalak / hareket desteği',
+                'Bebek / çocuk',
+                'Oksijen desteği',
+                'Diğer özel durum',
+              ])
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(item, style: const TextStyle(fontSize: 13)),
+                  value: selected.contains(item),
+                  onChanged: (value) => updateDialog(() {
+                    if (value == true) {
+                      selected.add(item);
+                    } else {
+                      selected.remove(item);
+                    }
+                  }),
+                ),
+            ]),
+          ),
           actions: [
             TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
+                onPressed: () => Navigator.pop(dialogContext, false),
                 child: const Text('Vazgeç')),
             FilledButton(
-              onPressed: () {
-                if (nameController.text.trim().isEmpty ||
-                    detailsController.text.trim().isEmpty) {
-                  ScaffoldMessenger.of(this.context).showSnackBar(
-                    const SnackBar(
-                        content: Text('Adres adı ve adres bilgisi gerekli.')),
-                  );
-                  return;
-                }
-                final address = ResidentAddress(
-                  id: DateTime.now().microsecondsSinceEpoch.toString(),
-                  type: type,
-                  name: nameController.text.trim(),
-                  details: detailsController.text.trim(),
-                );
-                setState(() {
-                  _addresses.add(address);
-                  _selectedAddressId = address.id;
-                });
-                Navigator.pop(dialogContext);
-              },
-              child: const Text('Adresi ekle'),
-            ),
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Onayla')),
           ],
         ),
       ),
-    ).whenComplete(() {
-      nameController.dispose();
-      detailsController.dispose();
-    });
+    );
+    if (approved == true && mounted) {
+      setState(() {
+        _healthItems = selected.toList();
+        _healthConsentGiven = true;
+      });
+    }
   }
+
+  Future<void> _revokeHealthConsent() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.background,
+        title: const Text('Sağlık onayını geri çek?'),
+        content: const Text(
+            'Onayı geri çekince bu ekrandaki sağlık bilgileri silinir.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Vazgeç')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              style: FilledButton.styleFrom(backgroundColor: AppColors.missing),
+              child: const Text('Onayı geri çek')),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      setState(() {
+        _healthConsentGiven = false;
+        _healthItems.clear();
+      });
+    }
+  }
+
+  Future<void> _deleteAccountData() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.background,
+        title: const Text('Hesap ve veriler silinsin mi?'),
+        content: const Text(
+            'Bu işlem bu prototipteki profil, adres, hane ve onay bilgilerini siler. Silinen bilgiler geri alınamaz.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Vazgeç')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              style: FilledButton.styleFrom(backgroundColor: AppColors.missing),
+              child: const Text('Verilerimi sil')),
+        ],
+      ),
+    );
+    if (confirmed == true) widget.onDeleteData();
+  }
+
+  Future<void> _confirmSignOut() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.background,
+        title: const Text('Oturumu kapat?'),
+        content: const Text(
+            'Bu demo oturumundaki geçici bilgiler uygulamadan çıkınca korunmaz.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Geri dön')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              style:
+                  FilledButton.styleFrom(backgroundColor: AppColors.espresso),
+              child: const Text('Oturumu kapat')),
+        ],
+      ),
+    );
+    if (confirmed == true) widget.onSignOut();
+  }
+
+  ResidentProfileUpdate _profileUpdate() => ResidentProfileUpdate(
+        name: _name.text.trim().isEmpty ? 'Adını ekle' : _name.text.trim(),
+        phone: _phone.text.trim(),
+        addresses: _addresses,
+        selectedAddressId: _selectedAddressId,
+        healthConsentGiven: _healthConsentGiven,
+        healthItems: _healthItems,
+      );
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Profilim')),
+      appBar: AppBar(
+        title: const Text('Profil'),
+        backgroundColor: AppColors.background,
+        foregroundColor: AppColors.espresso,
+        bottom: const PreferredSize(
+            preferredSize: Size.fromHeight(1),
+            child: Divider(height: 1, color: Color(0xFFD8D0C3))),
+      ),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
           children: [
-            Center(
-              child: Container(
-                width: 74,
-                height: 74,
-                decoration: BoxDecoration(
-                    color: AppColors.card,
-                    borderRadius: BorderRadius.circular(24)),
-                child: const Icon(Icons.person_outline_rounded,
-                    color: AppColors.espresso, size: 39),
-              ),
-            ),
-            const SizedBox(height: 10),
-            const Center(
-                child: Text('Profil bilgilerin',
-                    style: TextStyle(
-                        color: AppColors.espresso,
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold))),
-            const SizedBox(height: 5),
-            const Center(
-                child: Text('Bilgilerini ve adreslerini buradan yönet.',
-                    style: TextStyle(color: AppColors.muted, fontSize: 12))),
-            const SizedBox(height: 20),
-            _profileLabel('Ad soyad'),
-            const SizedBox(height: 6),
-            TextField(
-                controller: _name,
-                textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(
-                    hintText: 'Adını gir',
-                    filled: true,
-                    fillColor: Colors.white,
-                    prefixIcon: Icon(Icons.person_outline_rounded))),
+            const Text('Ayarlar & Gizlilik',
+                style: TextStyle(
+                    color: AppColors.espresso,
+                    fontSize: 23,
+                    fontWeight: FontWeight.w800)),
+            const SizedBox(height: 3),
+            const Text('Veri, sağlık onayı ve hesap yönetimi',
+                style: TextStyle(color: AppColors.muted, fontSize: 12)),
             const SizedBox(height: 13),
-            _profileLabel('Telefon · isteğe bağlı'),
-            const SizedBox(height: 6),
-            TextField(
-                controller: _phone,
-                keyboardType: TextInputType.phone,
-                decoration: const InputDecoration(
-                    hintText: '05xx xxx xx xx',
-                    filled: true,
-                    fillColor: Colors.white,
-                    prefixIcon: Icon(Icons.phone_outlined))),
-            const SizedBox(height: 22),
-            Row(children: [
-              const Expanded(
-                  child: Text('Adreslerim',
+            _profileCard(
+                title: 'Profil Bilgileri',
+                icon: Icons.person_outline_rounded,
+                children: [
+                  TextField(
+                      controller: _name,
+                      textCapitalization: TextCapitalization.words,
+                      decoration: const InputDecoration(
+                          labelText: 'Ad soyad',
+                          filled: true,
+                          fillColor: AppColors.background,
+                          prefixIcon: Icon(Icons.person_outline_rounded))),
+                  const SizedBox(height: 8),
+                  TextField(
+                      controller: _phone,
+                      keyboardType: TextInputType.phone,
+                      decoration: const InputDecoration(
+                          labelText: 'Telefon · isteğe bağlı',
+                          hintText: '05xx xxx xx xx',
+                          filled: true,
+                          fillColor: AppColors.background,
+                          prefixIcon: Icon(Icons.phone_outlined))),
+                ]),
+            const SizedBox(height: 10),
+            _profileCard(
+                title: 'Sağlık Bilgisi Onayı',
+                icon: Icons.medical_services_outlined,
+                children: [
+                  const Text(
+                      'Hanendeki özel durumlar yalnızca afet anında komşularının ve kurtarma ekiplerinin önceliği görmesi için paylaşılır.',
                       style: TextStyle(
                           color: AppColors.espresso,
-                          fontSize: 17,
-                          fontWeight: FontWeight.bold))),
-              TextButton.icon(
-                  onPressed: _addAddress,
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('Adres ekle')),
-            ]),
-            ..._addresses.map((address) {
-              final selected = address.id == _selectedAddressId;
-              return Container(
-                margin: const EdgeInsets.only(bottom: 9),
-                decoration: BoxDecoration(
-                    color: AppColors.card,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                        color: selected
-                            ? AppColors.signal
-                            : const Color(0xFFD8D0C3))),
-                child: ListTile(
-                  onTap: () => setState(() => _selectedAddressId = address.id),
-                  leading: Icon(
-                      address.type == 'Yurt'
-                          ? Icons.school_outlined
-                          : address.type == 'İş'
-                              ? Icons.work_outline_rounded
-                              : address.type == 'Diğer'
-                                  ? Icons.place_outlined
-                                  : Icons.home_outlined,
-                      color: AppColors.signal),
-                  title: Text(address.name,
-                      style: const TextStyle(
-                          color: AppColors.espresso,
-                          fontWeight: FontWeight.bold)),
-                  subtitle: Text(address.details,
-                      style: const TextStyle(color: AppColors.muted)),
-                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Icon(selected
-                        ? Icons.check_circle_rounded
-                        : Icons.circle_outlined),
-                    if (address.id != 'home')
-                      IconButton(
-                        tooltip: 'Adresi kaldır',
-                        onPressed: () => setState(() {
-                          _addresses.remove(address);
-                          if (_selectedAddressId == address.id) {
-                            _selectedAddressId = _addresses.first.id;
-                          }
-                        }),
-                        icon: const Icon(Icons.delete_outline_rounded,
-                            color: AppColors.missing),
-                      ),
+                          fontSize: 12,
+                          height: 1.4)),
+                  const SizedBox(height: 8),
+                  Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                          color: _healthConsentGiven
+                              ? AppColors.safe.withValues(alpha: .10)
+                              : const Color(0xFFE6E0D4),
+                          borderRadius: BorderRadius.circular(9)),
+                      child: Row(children: [
+                        Icon(
+                            _healthConsentGiven
+                                ? Icons.check_circle_rounded
+                                : Icons.info_outline_rounded,
+                            size: 17,
+                            color: _healthConsentGiven
+                                ? AppColors.safe
+                                : AppColors.muted),
+                        const SizedBox(width: 6),
+                        Expanded(
+                            child: Text(
+                                _healthConsentGiven
+                                    ? 'Onay verildi${_healthItems.isEmpty ? '' : ' · ${_healthItems.join(', ')}'}'
+                                    : 'Henüz sağlık bilgisi onayı vermedin',
+                                style: TextStyle(
+                                    color: _healthConsentGiven
+                                        ? AppColors.safe
+                                        : AppColors.muted,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600))),
+                      ])),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(
+                        child: FilledButton(
+                            onPressed: _editHealthConsent,
+                            style: FilledButton.styleFrom(
+                                backgroundColor: AppColors.espresso,
+                                foregroundColor: Colors.white),
+                            child: Text(_healthConsentGiven
+                                ? 'Onayı güncelle'
+                                : 'Onay ver'))),
+                    if (_healthConsentGiven) ...[
+                      const SizedBox(width: 7),
+                      Expanded(
+                          child: OutlinedButton(
+                              onPressed: _revokeHealthConsent,
+                              style: OutlinedButton.styleFrom(
+                                  foregroundColor: AppColors.missing,
+                                  side: const BorderSide(
+                                      color: AppColors.missing)),
+                              child: const Text('Onayı geri çek')))
+                    ],
                   ]),
-                ),
-              );
-            }),
-            if (_addresses.length == 1)
-              const Padding(
-                padding: EdgeInsets.only(top: 3),
-                child: Text(
-                    'Yalnızca ev adresin var. Yurt veya başka bir adres eklersen ana sayfada konumlar arasında geçiş yapabilirsin.',
-                    style: TextStyle(
-                        color: AppColors.muted, fontSize: 11, height: 1.4)),
-              ),
-            const SizedBox(height: 22),
+                  if (_healthConsentGiven)
+                    const Text(
+                        'Onayı geri çektiğinde bu ekrandaki sağlık bilgileri silinir.',
+                        style: TextStyle(color: AppColors.muted, fontSize: 10)),
+                ]),
+            const SizedBox(height: 10),
+            _profileCard(
+                title: 'Bu gece kaldığım yer',
+                icon: Icons.location_on_outlined,
+                children: [
+                  const Text(
+                      'Yoklama ve konum özetinde kullanılacak adresi seç.',
+                      style: TextStyle(
+                          color: AppColors.muted, fontSize: 11, height: 1.4)),
+                  const SizedBox(height: 7),
+                  ..._addresses.map((address) {
+                    final selected = address.id == _selectedAddressId;
+                    return Material(
+                        color: Colors.transparent,
+                        child: ListTile(
+                            contentPadding:
+                                const EdgeInsets.symmetric(horizontal: 2),
+                            leading: Icon(_addressIcon(address.type),
+                                color: selected
+                                    ? AppColors.safe
+                                    : AppColors.espresso),
+                            title: Text(address.name,
+                                style: const TextStyle(
+                                    color: AppColors.espresso,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13)),
+                            subtitle: Text(
+                                '${address.type} · ${address.details}',
+                                style: const TextStyle(
+                                    color: AppColors.muted, fontSize: 10)),
+                            trailing:
+                                Row(mainAxisSize: MainAxisSize.min, children: [
+                              Icon(
+                                  selected
+                                      ? Icons.check_circle_rounded
+                                      : Icons.circle_outlined,
+                                  color: selected
+                                      ? AppColors.safe
+                                      : AppColors.muted),
+                              if (address.id != 'home')
+                                IconButton(
+                                    tooltip: 'Adresi kaldır',
+                                    onPressed: () => setState(() {
+                                          _addresses.remove(address);
+                                          if (_selectedAddressId ==
+                                              address.id) {
+                                            _selectedAddressId = 'home';
+                                          }
+                                        }),
+                                    icon: const Icon(
+                                        Icons.delete_outline_rounded,
+                                        color: AppColors.missing))
+                            ]),
+                            onTap: () => setState(
+                                () => _selectedAddressId = address.id)));
+                  }),
+                  if (_addresses.length < 2 && !_showAddressForm)
+                    Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                            onPressed: _startAddressForm,
+                            icon: const Icon(Icons.add_rounded, size: 18),
+                            label: const Text('İkinci adres ekle'))),
+                  if (_showAddressForm) ...[
+                    const Divider(color: Color(0xFFD8D0C3)),
+                    const Text('İkinci adres',
+                        style: TextStyle(
+                            color: AppColors.espresso,
+                            fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 7),
+                    DropdownButtonFormField<String>(
+                        initialValue: _addressType,
+                        decoration: const InputDecoration(
+                            labelText: 'Adres türü',
+                            filled: true,
+                            fillColor: AppColors.background),
+                        items: const ['Yurt', 'İş', 'Diğer']
+                            .map((item) => DropdownMenuItem(
+                                value: item, child: Text(item)))
+                            .toList(),
+                        onChanged: (value) => setState(
+                            () => _addressType = value ?? _addressType)),
+                    const SizedBox(height: 7),
+                    TextField(
+                        controller: _addressName,
+                        textCapitalization: TextCapitalization.words,
+                        decoration: const InputDecoration(
+                            labelText: 'Adres adı',
+                            hintText: 'Örn. Kampüs yurdu',
+                            filled: true,
+                            fillColor: AppColors.background)),
+                    const SizedBox(height: 7),
+                    TextField(
+                        controller: _addressDetails,
+                        textCapitalization: TextCapitalization.sentences,
+                        decoration: const InputDecoration(
+                            labelText: 'Adres bilgisi',
+                            hintText: 'İlçe, mahalle veya kısa tarif',
+                            filled: true,
+                            fillColor: AppColors.background)),
+                    const SizedBox(height: 8),
+                    Row(children: [
+                      TextButton(
+                          onPressed: () =>
+                              setState(() => _showAddressForm = false),
+                          child: const Text('Vazgeç')),
+                      const Spacer(),
+                      FilledButton.icon(
+                          onPressed: _saveAddress,
+                          icon: const Icon(Icons.check_rounded, size: 17),
+                          label: const Text('Adresi ekle'))
+                    ]),
+                  ],
+                  if (_addresses.length == 1)
+                    const Text(
+                        'Tek adresin varsa burada yalnızca evin görünür. İkinci adres eklediğinde kaldığın yeri seçebilirsin.',
+                        style: TextStyle(
+                            color: AppColors.muted, fontSize: 10, height: 1.4)),
+                ]),
+            const SizedBox(height: 10),
+            _profileCard(
+                title: 'Veri ve Hesap',
+                icon: Icons.lock_outline_rounded,
+                children: [
+                  const Text(
+                      'Profil ve hane bilgileri bu demo oturumunda cihaz belleğinde tutulur. Ticari amaçla kullanılmaz.',
+                      style: TextStyle(
+                          color: AppColors.espresso,
+                          fontSize: 11,
+                          height: 1.4)),
+                  const SizedBox(height: 7),
+                  OutlinedButton.icon(
+                      onPressed: _deleteAccountData,
+                      icon: const Icon(Icons.warning_amber_rounded),
+                      label: const Text('Hesabımı ve verilerimi sil'),
+                      style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(43),
+                          foregroundColor: AppColors.missing,
+                          side: const BorderSide(color: AppColors.missing))),
+                  const SizedBox(height: 3),
+                  const Text('Bu işlem geri alınamaz.',
+                      style: TextStyle(color: AppColors.muted, fontSize: 10)),
+                ]),
+            const SizedBox(height: 10),
+            _profileCard(
+                title: 'Hane & Bina',
+                icon: Icons.home_work_outlined,
+                children: [
+                  _settingsAction('Hane üyelerini yönet', Icons.people_outline,
+                      widget.onManageHousehold),
+                  const Divider(height: 1, color: Color(0xFFD8D0C3)),
+                  _settingsAction('Binalarımı gör', Icons.apartment_outlined,
+                      widget.onManageBuildings),
+                ]),
+            const SizedBox(height: 10),
+            _profileCard(
+                title: 'Sistem Bilgisi',
+                icon: Icons.settings_outlined,
+                children: const [
+                  Text('Güvenlik durumu: Yerel demo verisi',
+                      style:
+                          TextStyle(color: AppColors.espresso, fontSize: 11)),
+                  SizedBox(height: 4),
+                  Text('Sunucu bağlantısı: Henüz bağlı değil',
+                      style:
+                          TextStyle(color: AppColors.espresso, fontSize: 11)),
+                  SizedBox(height: 4),
+                  Text('Sürüm: Yan Yana prototipi',
+                      style: TextStyle(color: AppColors.muted, fontSize: 10)),
+                ]),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+                onPressed: _confirmSignOut,
+                icon: const Icon(Icons.logout_rounded),
+                label: const Text('Oturumu kapat'),
+                style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.espresso,
+                    minimumSize: const Size.fromHeight(46))),
+            const SizedBox(height: 8),
             SizedBox(
-              height: 52,
-              child: FilledButton(
-                onPressed: () => Navigator.pop(
-                  context,
-                  ResidentProfileUpdate(
-                    name: _name.text.trim().isEmpty
-                        ? 'Adını ekle'
-                        : _name.text.trim(),
-                    phone: _phone.text.trim(),
-                    addresses: _addresses,
-                    selectedAddressId: _selectedAddressId,
-                  ),
-                ),
-                style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.espresso,
-                    foregroundColor: Colors.white),
-                child: const Text('Profili kaydet'),
-              ),
-            ),
+                height: 50,
+                child: FilledButton(
+                    onPressed: () => Navigator.pop(context, _profileUpdate()),
+                    style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.espresso,
+                        foregroundColor: Colors.white),
+                    child: const Text('Değişiklikleri kaydet'))),
           ],
         ),
       ),
     );
   }
 
-  Widget _profileLabel(String text) => Text(text,
-      style: const TextStyle(
-          color: AppColors.espresso, fontWeight: FontWeight.w600));
+  Widget _profileCard(
+          {required String title,
+          required IconData icon,
+          required List<Widget> children}) =>
+      Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+              color: AppColors.card,
+              borderRadius: BorderRadius.circular(15),
+              border: Border.all(color: const Color(0xFFD8D0C3))),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Icon(icon, size: 19, color: AppColors.espresso),
+              const SizedBox(width: 7),
+              Text(title,
+                  style: const TextStyle(
+                      color: AppColors.espresso,
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold))
+            ]),
+            const SizedBox(height: 7),
+            ...children
+          ]));
+
+  Widget _settingsAction(String title, IconData icon, VoidCallback onTap) =>
+      ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 2),
+          leading: Icon(icon, color: AppColors.espresso, size: 20),
+          title: Text(title,
+              style: const TextStyle(color: AppColors.espresso, fontSize: 12)),
+          trailing: const Icon(Icons.chevron_right_rounded,
+              color: AppColors.muted, size: 20),
+          onTap: onTap);
+
+  IconData _addressIcon(String type) => switch (type) {
+        'Yurt' => Icons.school_outlined,
+        'İş' => Icons.work_outline_rounded,
+        'Diğer' => Icons.place_outlined,
+        _ => Icons.home_outlined,
+      };
 }
 
 class ApartmentPeopleScreen extends StatefulWidget {
@@ -5957,6 +6870,8 @@ class ResidentHomeScreen extends StatefulWidget {
 class _ResidentHomeScreenState extends State<ResidentHomeScreen> {
   String _residentName = 'Adını ekle';
   String _phone = '';
+  bool _healthConsentGiven = false;
+  final List<String> _healthItems = [];
   final List<ResidentAddress> _addresses = [
     ResidentAddress(id: 'home', name: 'Ev', type: 'Ev', details: 'Ana adres'),
   ];
@@ -5990,6 +6905,12 @@ class _ResidentHomeScreenState extends State<ResidentHomeScreen> {
           phone: _phone,
           addresses: List<ResidentAddress>.from(_addresses),
           selectedAddressId: _selectedAddressId,
+          healthConsentGiven: _healthConsentGiven,
+          healthItems: List<String>.from(_healthItems),
+          onSignOut: _returnToWelcome,
+          onDeleteData: _returnToWelcome,
+          onManageHousehold: () => _openApartmentPeople(),
+          onManageBuildings: () => _openMyBuildings(),
         ),
       ),
     );
@@ -6002,9 +6923,20 @@ class _ResidentHomeScreenState extends State<ResidentHomeScreen> {
           ..clear()
           ..addAll(update.addresses);
         _selectedAddressId = update.selectedAddressId;
+        _healthConsentGiven = update.healthConsentGiven;
+        _healthItems
+          ..clear()
+          ..addAll(update.healthItems);
       });
     }
     setState(() => _selectedTab = 0);
+  }
+
+  void _returnToWelcome() {
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const WelcomeScreen()),
+      (_) => false,
+    );
   }
 
   Future<void> _openApartmentPeople() async {
@@ -6029,13 +6961,20 @@ class _ResidentHomeScreenState extends State<ResidentHomeScreen> {
     }
   }
 
-  Future<void> _openBuildings() async {
+  Future<void> _openDisasterMap() async {
     setState(() => _selectedTab = 2);
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(builder: (_) => const DisasterMapScreen()),
+    );
+    if (mounted) setState(() => _selectedTab = 0);
+  }
+
+  Future<void> _openMyBuildings() async {
     await Navigator.push<void>(
       context,
       MaterialPageRoute(builder: (_) => const MyBuildingsScreen()),
     );
-    if (mounted) setState(() => _selectedTab = 0);
   }
 
   @override
@@ -6065,7 +7004,7 @@ class _ResidentHomeScreenState extends State<ResidentHomeScreen> {
                                   : 'Merhaba, $_residentName',
                               style: const TextStyle(
                                   color: AppColors.muted, fontSize: 13)),
-                          const Text('Bina Kartı',
+                          const Text('Yan Yana',
                               style: TextStyle(
                                   color: AppColors.espresso,
                                   fontSize: 27,
@@ -6117,7 +7056,7 @@ class _ResidentHomeScreenState extends State<ResidentHomeScreen> {
           if (index == 1) {
             _openCheckIn();
           } else if (index == 2) {
-            _openBuildings();
+            _openDisasterMap();
           } else if (index == 3) {
             _openProfile();
           }
@@ -6133,8 +7072,9 @@ class _ResidentHomeScreenState extends State<ResidentHomeScreen> {
             label: 'Yoklama',
           ),
           NavigationDestination(
-            icon: Icon(Icons.apartment_outlined),
-            label: 'Binalarım',
+            icon: Icon(Icons.map_outlined),
+            selectedIcon: Icon(Icons.map_rounded),
+            label: 'Yakınımda',
           ),
           NavigationDestination(
             icon: Icon(Icons.person_outline_rounded),
@@ -6611,6 +7551,111 @@ class _ResidentHomeScreenState extends State<ResidentHomeScreen> {
   }
 }
 
+class ManagerIncidentStatusScreen extends StatefulWidget {
+  final String buildingId;
+  final String incidentId;
+  const ManagerIncidentStatusScreen(
+      {super.key, required this.buildingId, required this.incidentId});
+
+  @override
+  State<ManagerIncidentStatusScreen> createState() =>
+      _ManagerIncidentStatusScreenState();
+}
+
+class _ManagerIncidentStatusScreenState
+    extends State<ManagerIncidentStatusScreen> {
+  Map<String, dynamic>? _data;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _timer = Timer.periodic(const Duration(seconds: 3), (_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final data = await BackendApi.status(widget.buildingId);
+      if (mounted) setState(() => _data = data);
+    } catch (_) {}
+  }
+
+  Future<void> _end() async {
+    try {
+      await BackendApi.endIncident(widget.incidentId);
+      if (mounted) Navigator.pop(context);
+    } on BackendException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final apartments = (_data?['apartments'] as List? ?? const []);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Deprem tatbikatı · canlı durum')),
+      body: SafeArea(
+          child: ListView(padding: const EdgeInsets.all(18), children: [
+        const Text('Sakin yanıtları sunucudan yenileniyor.',
+            style: TextStyle(color: AppColors.muted)),
+        const SizedBox(height: 12),
+        if (_data == null) const LinearProgressIndicator(),
+        ...apartments.map((raw) {
+          final apartment = Map<String, dynamic>.from(raw as Map);
+          final members = apartment['members'] as List? ?? const [];
+          return Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            decoration: BoxDecoration(
+                color: AppColors.card, borderRadius: BorderRadius.circular(12)),
+            child: ExpansionTile(
+              title: Text(
+                  '${apartment['floor']}. kat · Daire ${apartment['number']}'),
+              subtitle: Text('${members.length} cihaz/kişi'),
+              children: members.map((m) {
+                final member = Map<String, dynamic>.from(m as Map);
+                final status = member['status'] as String;
+                final color = status == 'safe'
+                    ? AppColors.safe
+                    : (status == 'need_help' || status == 'no_response'
+                        ? AppColors.help
+                        : AppColors.unknown);
+                final label = switch (status) {
+                  'safe' => 'GÜVENDE · ${member['name']}',
+                  'need_help' => 'YARDIM LAZIM · ${member['name']}',
+                  'not_in_building' => 'BİNADA DEĞİL · ${member['name']}',
+                  _ => 'TEHLİKE OLASILIĞI · YANIT YOK · ${member['name']}',
+                };
+                return ListTile(
+                    leading: Icon(Icons.circle, color: color),
+                    title: Text(label,
+                        style: TextStyle(
+                            color: color,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold)));
+              }).toList(),
+            ),
+          );
+        }),
+        const SizedBox(height: 12),
+        FilledButton.icon(
+            onPressed: _end,
+            icon: const Icon(Icons.stop_circle_outlined),
+            label: const Text('Tatbikatı bitir')),
+      ])),
+    );
+  }
+}
+
 // DEPREM MODU — ACİL DURUM YOKLAMASI
 class EarthquakeModeScreen extends StatefulWidget {
   const EarthquakeModeScreen({super.key});
@@ -6623,17 +7668,30 @@ class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
   String? _response;
   DateTime? _respondedAt;
 
-  void _respond(String value) {
-    setState(() {
-      _response = value;
-      _respondedAt = DateTime.now();
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Durumun bu demo oturumunda işaretlendi.'),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+  Future<void> _respond(String value) async {
+    final status = switch (value) {
+      'Güvendeyim' => 'safe',
+      'Yardıma ihtiyacım var' => 'need_help',
+      _ => 'not_in_building',
+    };
+    try {
+      await BackendApi.checkIn(status);
+      if (!mounted) return;
+      setState(() {
+        _response = value;
+        _respondedAt = DateTime.now();
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('Durumun sunucuya gönderildi.'),
+            behavior: SnackBarBehavior.floating),
+      );
+    } on BackendException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    }
   }
 
   @override
@@ -6731,7 +7789,7 @@ class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
             ],
             const SizedBox(height: 18),
             const Text(
-                'Demo ekranı: gerçek deprem algılama, sesli arka plan bildirimi ve sunucuya iletim bağlı değil.',
+                'Yanıtın sunucuya kaydedilir. Yanıt vermeyen kişiler “teyit yok” olarak görünür; bu tek başına enkaz veya kesin tehlike kanıtı değildir.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                     color: Color(0xFF82776C), fontSize: 11, height: 1.5)),
@@ -6807,6 +7865,8 @@ class BuildingStatusEntry {
 }
 
 class BuildingResidentStatus {
+  final String id;
+  final bool isDependent;
   final String name;
   final String room;
   final String directStatus;
@@ -6814,6 +7874,8 @@ class BuildingResidentStatus {
   DateTime? observedAt;
 
   BuildingResidentStatus({
+    this.id = '',
+    this.isDependent = false,
     required this.name,
     required this.room,
     required this.directStatus,
@@ -6846,6 +7908,7 @@ class DemoBuildingStatusStore {
       residents: [
         for (var i = 0; i < names.length; i++)
           BuildingResidentStatus(
+            id: 'demo-$apartment-$i',
             name: names[i],
             room: i == 0
                 ? 'Salon tarafı'
@@ -6881,41 +7944,143 @@ class _ResidentCheckInScreenState extends State<ResidentCheckInScreen> {
   DateTime? _submittedAt;
   int? _selectedFloor;
   late final List<BuildingStatusEntry> _buildingStatuses;
+  Timer? _statusTimer;
 
   @override
   void initState() {
     super.initState();
-    _buildingStatuses = DemoBuildingStatusStore.entries;
+    _buildingStatuses = [];
+    _loadBuildingStatuses();
+    _statusTimer = Timer.periodic(
+        const Duration(seconds: 4), (_) => _loadBuildingStatuses());
+  }
+
+  Future<void> _loadBuildingStatuses() async {
+    try {
+      final buildingId = await BackendApi.value('demo_building_id');
+      if (buildingId == null) return;
+      final result = await BackendApi.status(buildingId);
+      final apartments = result['apartments'] as List? ?? const [];
+      final entries = apartments.map((raw) {
+        final apartment = Map<String, dynamic>.from(raw as Map);
+        final members =
+            (apartment['members'] as List? ?? const []).map((memberRaw) {
+          final member = Map<String, dynamic>.from(memberRaw as Map);
+          return BuildingResidentStatus(
+            id: member['id']?.toString() ?? '',
+            isDependent: member['is_dependent'] == true,
+            name: member['name'] as String,
+            room: 'Daire sakini',
+            directStatus: switch (member['status']) {
+              'safe' => 'safe',
+              'need_help' => 'help',
+              'not_in_building' => 'not_here',
+              _ => 'unknown',
+            },
+            neighborObservation: member['neighbor_observation'] as String?,
+            observedAt:
+                DateTime.tryParse(member['observed_at']?.toString() ?? ''),
+          );
+        }).toList();
+        final serverStatus = apartment['status'] as String? ?? 'mixed';
+        return BuildingStatusEntry(
+          floor: (apartment['floor'] as num).toInt(),
+          apartment: int.tryParse(apartment['number'].toString()) ?? 0,
+          status: switch (serverStatus) {
+            'safe' => 'safe',
+            'probable' => 'probable',
+            'need_help' => 'help',
+            'not_in_building' => 'not_here',
+            _ => 'unknown',
+          },
+          residents: members,
+          reportedByMe: false,
+        );
+      }).toList();
+      if (!mounted) return;
+      setState(() {
+        _buildingStatuses
+          ..clear()
+          ..addAll(entries);
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _recordNeighborObservation(
+    BuildingStatusEntry entry,
+    BuildingResidentStatus resident,
+    String status,
+    StateSetter updateSheet,
+  ) async {
+    if (resident.id.isEmpty) return;
+    try {
+      final result = await BackendApi.neighborObservation(
+        targetId: resident.id,
+        targetIsDependent: resident.isDependent,
+        status: status,
+      );
+      final observedAt =
+          DateTime.tryParse(result['created_at'].toString()) ?? DateTime.now();
+      if (!mounted) return;
+      setState(() {
+        resident.neighborObservation = status;
+        resident.observedAt = observedAt;
+        entry.reportedByMe = true;
+        entry.updatedAt = observedAt;
+        _refreshApartmentStatus(entry);
+      });
+      updateSheet(() {});
+      await _loadBuildingStatuses();
+    } on BackendException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    }
   }
 
   @override
   void dispose() {
+    _statusTimer?.cancel();
     _detailsController.dispose();
     super.dispose();
   }
 
-  void _submitCheckIn() {
+  Future<void> _submitCheckIn() async {
     if (_selectedStatus == null) {
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('Lütfen durumunu seç.')));
       return;
     }
 
-    final now = DateTime.now();
-    setState(() {
-      _submittedStatus = _selectedStatus;
-      _submittedAt = now;
-      for (final person in widget.household) {
-        if (person.checkInStatus != 'unknown') person.checkInAt ??= now;
+    try {
+      await BackendApi.checkIn(_selectedStatus!,
+          details: _detailsController.text.trim(),
+          dependentNames:
+              widget.household.map((person) => person.name).toList());
+      final now = DateTime.now();
+      if (!mounted) return;
+      setState(() {
+        _submittedStatus = _selectedStatus;
+        _submittedAt = now;
+        for (final person in widget.household) {
+          if (person.checkInStatus != 'unknown') person.checkInAt ??= now;
+        }
+      });
+      await _loadBuildingStatuses();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('Durumun sunucuya gönderildi.'),
+              behavior: SnackBarBehavior.floating),
+        );
       }
-    });
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Durumun ve hane bildirimin demo panosuna işlendi.'),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+    } on BackendException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    }
   }
 
   @override
@@ -7087,7 +8252,7 @@ class _ResidentCheckInScreenState extends State<ResidentCheckInScreen> {
                         color: AppColors.teal.withValues(alpha: 0.25)),
                   ),
                   child: Text(
-                    'Son demo bildirimin: ${_statusLabel(_submittedStatus!)} · ${_submittedAt!.hour.toString().padLeft(2, '0')}:${_submittedAt!.minute.toString().padLeft(2, '0')}',
+                    'Son bildirim: ${_statusLabel(_submittedStatus!)} · ${_submittedAt!.hour.toString().padLeft(2, '0')}:${_submittedAt!.minute.toString().padLeft(2, '0')}',
                     style: const TextStyle(
                       color: AppColors.white,
                       fontSize: 12,
@@ -7135,7 +8300,7 @@ class _ResidentCheckInScreenState extends State<ResidentCheckInScreen> {
                     decoration: BoxDecoration(
                         color: const Color(0xFFFFE9DE),
                         borderRadius: BorderRadius.circular(20)),
-                    child: const Text('DEMO',
+                    child: const Text('CANLI',
                         style: TextStyle(
                             color: AppColors.signal,
                             fontSize: 9,
@@ -7191,30 +8356,13 @@ class _ResidentCheckInScreenState extends State<ResidentCheckInScreen> {
                           setState(() => _selectedFloor = floor)),
               ]),
               const SizedBox(height: 8),
-              GridView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: _buildingStatuses
-                    .where((entry) =>
-                        _selectedFloor == null || entry.floor == _selectedFloor)
-                    .length,
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
-                    crossAxisSpacing: 8,
-                    mainAxisSpacing: 8,
-                    mainAxisExtent: 138),
-                itemBuilder: (context, index) {
-                  final visible = _buildingStatuses
-                      .where((entry) =>
-                          _selectedFloor == null ||
-                          entry.floor == _selectedFloor)
-                      .toList();
-                  return _neighborStatusCard(visible[index]);
-                },
-              ),
+              ..._buildingStatuses
+                  .where((entry) =>
+                      _selectedFloor == null || entry.floor == _selectedFloor)
+                  .map(_neighborStatusCard),
               const SizedBox(height: 17),
               const Text(
-                'Yanıt gelmemesi kişinin enkaz altında olduğunu kanıtlamaz. “Muhtemelen güvende” komşu beyanıdır; resmî ekip teyidi değildir. Bu demo verileri sunucuya gönderilmez.',
+                'Yanıt gelmemesi kişinin enkaz altında olduğunu kanıtlamaz; sunucuda “teyit yok” görünür. Durum bildirimleri sunucuya kaydedilir.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: AppColors.muted,
@@ -7373,65 +8521,89 @@ class _ResidentCheckInScreenState extends State<ResidentCheckInScreen> {
       );
 
   Widget _neighborStatusCard(BuildingStatusEntry entry) {
-    final color = _statusColor(entry.status);
-    final seenCount = entry.residents
-        .where((resident) => resident.neighborObservation == 'seen')
-        .length;
-    final unseenCount = entry.residents
-        .where((resident) => resident.neighborObservation == 'not_seen')
-        .length;
     return Material(
       color: AppColors.card,
       borderRadius: BorderRadius.circular(13),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(13),
-        onTap: () => _openApartmentResidents(entry),
-        child: Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(13),
-              border: Border.all(
-                  color: entry.status == 'unknown'
-                      ? AppColors.missing
-                      : color.withValues(alpha: .55))),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Expanded(
-                  child: Text('${entry.floor}. kat · Daire ${entry.apartment}',
-                      style: const TextStyle(
-                          color: AppColors.espresso,
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold))),
-              Icon(Icons.circle, size: 8, color: color)
-            ]),
-            const SizedBox(height: 5),
-            Text(_statusLabel(entry.status),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                    color: color, fontSize: 11, fontWeight: FontWeight.w700)),
-            const Spacer(),
-            Text(
-                '${entry.residents.length} kişi · $seenCount gördün · $unseenCount görmedin',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: AppColors.muted, fontSize: 9)),
-            const SizedBox(height: 4),
-            const Row(children: [
-              Text('Kişileri gör',
-                  style: TextStyle(
-                      color: AppColors.espresso,
-                      fontSize: 9,
-                      fontWeight: FontWeight.bold)),
-              SizedBox(width: 3),
-              Icon(Icons.chevron_right_rounded,
-                  size: 13, color: AppColors.espresso),
-            ]),
-          ]),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 9),
+        decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(color: const Color(0xFFD8D0C3))),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(13),
+          onTap: () => _openApartmentResidents(entry),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  Expanded(
+                      child: Text(
+                          '${entry.floor}. kat · Daire ${entry.apartment}',
+                          style: const TextStyle(
+                              color: AppColors.espresso,
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold))),
+                  const Text('Kişiler',
+                      style: TextStyle(color: AppColors.muted, fontSize: 10)),
+                  const Icon(Icons.chevron_right_rounded,
+                      size: 17, color: AppColors.espresso),
+                ]),
+                const SizedBox(height: 7),
+                ...entry.residents.map(_residentSummaryRow),
+              ],
+            ),
+          ),
         ),
       ),
     );
+  }
+
+  Widget _residentSummaryRow(BuildingResidentStatus resident) {
+    final status = _personStatus(resident);
+    final statusColor = switch (status) {
+      'safe' => AppColors.safe,
+      'probable' => const Color(0xFF3FB950),
+      'outside' => AppColors.unknown,
+      'help' => AppColors.help,
+      _ => AppColors.missing,
+    };
+    final statusText = switch (status) {
+      'safe' => 'Güvende',
+      'probable' => 'Muhtemelen güvende',
+      'outside' => 'Binada değil',
+      'help' => 'Yardım lazım',
+      _ => 'Haber yok',
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(children: [
+        Icon(
+          status == 'probable' ? Icons.circle_outlined : Icons.circle_rounded,
+          color: statusColor,
+          size: 14,
+        ),
+        const SizedBox(width: 7),
+        Expanded(
+            child: Text(resident.name,
+                style: const TextStyle(
+                    color: AppColors.espresso,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600))),
+        Text(statusText,
+            style: TextStyle(
+                color: statusColor, fontSize: 10, fontWeight: FontWeight.w600)),
+      ]),
+    );
+  }
+
+  String _personStatus(BuildingResidentStatus resident) {
+    if (resident.directStatus == 'safe') return 'safe';
+    if (resident.directStatus == 'not_here') return 'outside';
+    if (resident.directStatus == 'help') return 'help';
+    if (resident.neighborObservation == 'seen') return 'probable';
+    return 'unknown';
   }
 
   void _openApartmentResidents(BuildingStatusEntry entry) {
@@ -7495,53 +8667,101 @@ class _ResidentCheckInScreenState extends State<ResidentCheckInScreen> {
                                     '${resident.room} · ${_residentReportedStatus(resident)}',
                                     style: const TextStyle(
                                         color: AppColors.muted, fontSize: 10)),
-                                const SizedBox(height: 8),
-                                Wrap(spacing: 7, runSpacing: 6, children: [
-                                  OutlinedButton.icon(
-                                    onPressed: () {
-                                      setState(() {
-                                        resident.neighborObservation = 'seen';
-                                        resident.observedAt = DateTime.now();
-                                        entry.reportedByMe = true;
-                                        entry.updatedAt = resident.observedAt;
-                                        _refreshApartmentStatus(entry);
-                                      });
-                                      updateSheet(() {});
-                                    },
-                                    icon: const Icon(Icons.visibility_outlined,
-                                        size: 15),
-                                    label: const Text(
-                                        'Gördüm · muhtemelen güvende',
-                                        style: TextStyle(fontSize: 10)),
-                                    style: OutlinedButton.styleFrom(
-                                        foregroundColor: AppColors.safe,
-                                        side: const BorderSide(
-                                            color: AppColors.safe)),
+                                if (resident.directStatus == 'safe') ...[
+                                  const SizedBox(height: 7),
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(9),
+                                    decoration: BoxDecoration(
+                                      color:
+                                          AppColors.safe.withValues(alpha: .08),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                          color: AppColors.safe
+                                              .withValues(alpha: .35)),
+                                    ),
+                                    child: const Row(children: [
+                                      Icon(Icons.verified_rounded,
+                                          color: AppColors.safe, size: 17),
+                                      SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          'Kişi veya hane hesabı güvende bildirdi. Komşu gözlemi bu durumu değiştiremez.',
+                                          style: TextStyle(
+                                              color: AppColors.safe,
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w600),
+                                        ),
+                                      ),
+                                    ]),
                                   ),
-                                  OutlinedButton.icon(
-                                    onPressed: () {
-                                      setState(() {
-                                        resident.neighborObservation =
-                                            'not_seen';
-                                        resident.observedAt = DateTime.now();
-                                        entry.reportedByMe = true;
-                                        entry.updatedAt = resident.observedAt;
-                                        _refreshApartmentStatus(entry);
-                                      });
-                                      updateSheet(() {});
-                                    },
-                                    icon: const Icon(
-                                        Icons.visibility_off_outlined,
-                                        size: 15),
-                                    label: const Text(
-                                        'Görmedim · teyit bekliyor',
-                                        style: TextStyle(fontSize: 10)),
-                                    style: OutlinedButton.styleFrom(
-                                        foregroundColor: AppColors.missing,
-                                        side: const BorderSide(
-                                            color: AppColors.missing)),
+                                ] else if (resident.directStatus ==
+                                    'not_here') ...[
+                                  const SizedBox(height: 7),
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(9),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.unknown
+                                          .withValues(alpha: .08),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                          color: AppColors.unknown
+                                              .withValues(alpha: .3)),
+                                    ),
+                                    child: const Row(children: [
+                                      Icon(Icons.location_off_outlined,
+                                          color: AppColors.unknown, size: 17),
+                                      SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          'Binada olmadığı bildirildi. Bu kişi için bina içi komşu gözlemi eklenemez.',
+                                          style: TextStyle(
+                                              color: AppColors.unknown,
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w600),
+                                        ),
+                                      ),
+                                    ]),
                                   ),
-                                ]),
+                                ] else ...[
+                                  const SizedBox(height: 8),
+                                  Wrap(spacing: 7, runSpacing: 6, children: [
+                                    OutlinedButton.icon(
+                                      onPressed: () =>
+                                          _recordNeighborObservation(entry,
+                                              resident, 'seen', updateSheet),
+                                      icon: const Icon(
+                                          Icons.visibility_outlined,
+                                          size: 15),
+                                      label: const Text(
+                                          'Gördüm · muhtemelen güvende',
+                                          style: TextStyle(fontSize: 10)),
+                                      style: OutlinedButton.styleFrom(
+                                          foregroundColor: AppColors.safe,
+                                          side: const BorderSide(
+                                              color: AppColors.safe)),
+                                    ),
+                                    OutlinedButton.icon(
+                                      onPressed: () =>
+                                          _recordNeighborObservation(
+                                              entry,
+                                              resident,
+                                              'not_seen',
+                                              updateSheet),
+                                      icon: const Icon(
+                                          Icons.visibility_off_outlined,
+                                          size: 15),
+                                      label: const Text(
+                                          'Görmedim · teyit bekliyor',
+                                          style: TextStyle(fontSize: 10)),
+                                      style: OutlinedButton.styleFrom(
+                                          foregroundColor: AppColors.missing,
+                                          side: const BorderSide(
+                                              color: AppColors.missing)),
+                                    ),
+                                  ]),
+                                ],
                                 if (resident.neighborObservation != null)
                                   Padding(
                                     padding: const EdgeInsets.only(top: 6),
@@ -7575,6 +8795,10 @@ class _ResidentCheckInScreenState extends State<ResidentCheckInScreen> {
 
   String _residentReportedStatus(BuildingResidentStatus resident) {
     if (resident.directStatus == 'unknown') return 'Kendi bildirimi yok';
+    if (resident.directStatus == 'safe') {
+      return 'Güvende · kişi veya hanesi bildirdi';
+    }
+    if (resident.directStatus == 'not_here') return 'Binada değil · bildirildi';
     return 'Kendi bildirimi: ${_statusLabel(resident.directStatus)}';
   }
 
@@ -7655,6 +8879,356 @@ class _ResidentCheckInScreenState extends State<ResidentCheckInScreen> {
       ),
     );
   }
+}
+
+class _MapReportZone {
+  final String name;
+  final int households;
+  final int reports;
+  final int unconfirmed;
+  final double longitude;
+  final double latitude;
+  final Color color;
+  final bool incidentActive;
+
+  const _MapReportZone({
+    required this.name,
+    required this.households,
+    required this.reports,
+    required this.unconfirmed,
+    required this.longitude,
+    required this.latitude,
+    required this.color,
+    required this.incidentActive,
+  });
+}
+
+class DisasterMapScreen extends StatefulWidget {
+  const DisasterMapScreen({super.key});
+
+  @override
+  State<DisasterMapScreen> createState() => _DisasterMapScreenState();
+}
+
+class _DisasterMapScreenState extends State<DisasterMapScreen> {
+  List<_MapReportZone> _zones = [];
+  Timer? _refreshTimer;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadZones();
+    _refreshTimer =
+        Timer.periodic(const Duration(seconds: 5), (_) => _loadZones());
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadZones() async {
+    try {
+      final result = await BackendApi.heat();
+      final features = result['features'] as List? ?? const [];
+      final zones = features.map((raw) {
+        final item = Map<String, dynamic>.from(raw as Map);
+        final reports = (item['reports'] as num).toInt();
+        final unconfirmed = (item['unconfirmed'] as num? ?? 0).toInt();
+        final active = item['incident_active'] as bool;
+        return _MapReportZone(
+          name: item['name'] as String,
+          households: (item['households'] as num).toInt(),
+          reports: reports,
+          unconfirmed: unconfirmed,
+          longitude: (item['longitude'] as num).toDouble(),
+          latitude: (item['latitude'] as num).toDouble(),
+          color: active && unconfirmed > 0
+              ? AppColors.help
+              : reports >= 8
+                  ? AppColors.help
+                  : reports >= 3
+                      ? AppColors.signal
+                      : AppColors.safe,
+          incidentActive: active,
+        );
+      }).toList();
+      if (mounted) {
+        setState(() {
+          _zones = zones;
+          _loading = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  static const _mapStyle =
+      '''{"version":8,"sources":{"osm":{"type":"raster","tiles":["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],"tileSize":256,"attribution":"© OpenStreetMap contributors"}},"layers":[{"id":"osm-raster","type":"raster","source":"osm"}]}''';
+
+  List<Layer> _heatLayers(BuildContext context) => [
+        for (final zone in _zones)
+          CircleLayer(
+            id: 'heat-${zone.name}',
+            points: [
+              Feature<Point>(
+                  geometry: Point(
+                      Geographic(lon: zone.longitude, lat: zone.latitude)))
+            ],
+            radius: const Expression<num>.literal(60),
+            color: Expression<Color>.literal(zone.color.withValues(alpha: .58)),
+            blur: const Expression<num>.literal(.95),
+            opacity: const Expression<num>.literal(.78),
+            onClick: (_) => _showZone(context, zone),
+          ),
+        for (final zone in _zones)
+          CircleLayer(
+            id: 'report-${zone.name}',
+            points: [
+              Feature<Point>(
+                  geometry: Point(
+                      Geographic(lon: zone.longitude, lat: zone.latitude)))
+            ],
+            radius: Expression<num>.literal(8 + zone.reports / 9),
+            color: Expression<Color>.literal(zone.color),
+            strokeWidth: const Expression<num>.literal(2),
+            strokeColor: const Expression<Color>.literal(Colors.white),
+            onClick: (_) => _showZone(context, zone),
+          ),
+      ];
+
+  void _showZone(BuildContext context, _MapReportZone zone) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.background,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 19, 20, 24),
+          child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(zone.name,
+                    style: const TextStyle(
+                        color: AppColors.espresso,
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                Text(
+                    '${zone.reports} bildirim · ${zone.households} kayıtlı kişi',
+                    style: TextStyle(
+                        color: zone.color,
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                if (zone.incidentActive)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                        '${zone.unconfirmed} kişi yanıt vermedi · teyit yok',
+                        style: const TextStyle(
+                            color: AppColors.help,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12)),
+                  ),
+                const Text(
+                    'Renk, bölgeden gelen bildirim sayısını gösterir. Bildirim yoğunluğu tek başına doğrulanmış hasar bilgisi değildir.',
+                    style: TextStyle(
+                        color: AppColors.muted, fontSize: 12, height: 1.45)),
+              ]),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.background,
+      appBar: AppBar(
+        backgroundColor: AppColors.background,
+        foregroundColor: AppColors.espresso,
+        title: const Text('Afet Haritası',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+      ),
+      body: SafeArea(
+        child: ListView(
+            padding: const EdgeInsets.fromLTRB(18, 8, 18, 24),
+            children: [
+              const Text('Bölgedeki bildirimler',
+                  style: TextStyle(
+                      color: AppColors.espresso,
+                      fontSize: 23,
+                      fontWeight: FontWeight.w800)),
+              const SizedBox(height: 4),
+              const Text(
+                  'Hanelerden geldikçe bildirim yoğunluğu haritada görünür.',
+                  style: TextStyle(
+                      color: AppColors.muted, fontSize: 12, height: 1.4)),
+              const SizedBox(height: 12),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                decoration: BoxDecoration(
+                    color: const Color(0xFFFFE9DE),
+                    borderRadius: BorderRadius.circular(10)),
+                child: Row(children: [
+                  const Icon(Icons.info_outline_rounded,
+                      color: AppColors.signal, size: 17),
+                  SizedBox(width: 7),
+                  Expanded(
+                      child: Text(
+                          _loading
+                              ? 'Sunucudan bina verileri alınıyor…'
+                              : 'Sunucu bildirimleri · Gerçek harita üzerinde',
+                          style: TextStyle(
+                              color: AppColors.espresso,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600))),
+                ]),
+              ),
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(17),
+                child: SizedBox(
+                  height: 340,
+                  child: Stack(children: [
+                    MapLibreMap(
+                      options: const MapOptions(
+                        style: MapStyle.json(_mapStyle),
+                        initCamera: CameraUpdate.position(
+                          center: Geographic(lon: 30.395, lat: 40.766),
+                          zoom: 12.2,
+                        ),
+                      ),
+                      layers: _heatLayers(context),
+                    ),
+                    const Positioned(left: 10, top: 10, child: _MapLabel()),
+                    const Positioned(
+                      right: 8,
+                      bottom: 8,
+                      child: SourceAttribution(),
+                    ),
+                  ]),
+                ),
+              ),
+              if (_zones.isEmpty && !_loading)
+                Container(
+                  margin: const EdgeInsets.only(top: 8),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                      color: AppColors.card,
+                      borderRadius: BorderRadius.circular(12)),
+                  child: const Text(
+                      'Henüz sunucuya kaydedilmiş bina yok. Yönetici bina ve daire kodlarını oluşturduğunda burada görünür.',
+                      style: TextStyle(
+                          color: AppColors.muted, fontSize: 11, height: 1.4)),
+                ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                    color: AppColors.card,
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(color: const Color(0xFFD8D0C3))),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Bildirim yoğunluğu',
+                          style: TextStyle(
+                              color: AppColors.espresso,
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 7),
+                      const Wrap(spacing: 13, runSpacing: 7, children: [
+                        _MapLegend(color: Color(0xFF15803D), label: 'Az'),
+                        _MapLegend(color: Color(0xFFE85319), label: 'Orta'),
+                        _MapLegend(color: Color(0xFFC4271B), label: 'Yüksek'),
+                      ]),
+                      const SizedBox(height: 6),
+                      const Text(
+                          'Renkler gelen bildirim adedine göre koyulaşır; kesin hasar veya tehlike düzeyi anlamına gelmez.',
+                          style: TextStyle(
+                              color: AppColors.muted,
+                              fontSize: 10,
+                              height: 1.35)),
+                    ]),
+              ),
+              const SizedBox(height: 13),
+              const Text('Bölge özeti',
+                  style: TextStyle(
+                      color: AppColors.espresso,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold)),
+              const SizedBox(height: 7),
+              ..._zones.map((zone) => Container(
+                    margin: const EdgeInsets.only(bottom: 7),
+                    decoration: BoxDecoration(
+                        color: AppColors.card,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFD8D0C3))),
+                    child: ListTile(
+                      onTap: () => _showZone(context, zone),
+                      leading:
+                          Icon(Icons.location_on_rounded, color: zone.color),
+                      title: Text(zone.name,
+                          style: const TextStyle(
+                              color: AppColors.espresso,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold)),
+                      subtitle: Text(
+                          '${zone.households} kişi · ${zone.incidentActive ? "Deprem modu açık · ${zone.unconfirmed} teyit yok" : "Deprem oturumu yok"}',
+                          style: const TextStyle(
+                              color: AppColors.muted, fontSize: 10)),
+                      trailing: Text('${zone.reports} bildirim',
+                          style: TextStyle(
+                              color: zone.color,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold)),
+                    ),
+                  )),
+            ]),
+      ),
+    );
+  }
+}
+
+class _MapLabel extends StatelessWidget {
+  const _MapLabel();
+  @override
+  Widget build(BuildContext context) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+      decoration: BoxDecoration(
+          color: AppColors.background.withValues(alpha: .94),
+          borderRadius: BorderRadius.circular(8)),
+      child: const Text('SAKARYA · ÖRNEK BÖLGE',
+          style: TextStyle(
+              color: AppColors.espresso,
+              fontSize: 9,
+              fontWeight: FontWeight.bold,
+              letterSpacing: .4)));
+}
+
+class _MapLegend extends StatelessWidget {
+  final Color color;
+  final String label;
+  const _MapLegend({required this.color, required this.label});
+  @override
+  Widget build(BuildContext context) =>
+      Row(mainAxisSize: MainAxisSize.min, children: [
+        Container(
+            width: 11,
+            height: 11,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+        const SizedBox(width: 5),
+        Text(label,
+            style: const TextStyle(color: AppColors.espresso, fontSize: 10))
+      ]);
 }
 
 // EKRAN 9 — BİNALARIM

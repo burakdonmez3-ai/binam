@@ -1,72 +1,106 @@
-# Bina Kartı
+# Yan Yana
 
-Bina Kartı, deprem öncesi toplanan bina ve hane bilgilerini; deprem sonrası yoklama yanıtları ve doğrulanabilir bildirimlerle birleştirerek arama kurtarma ekiplerinin değerlendirmesine sunan bir MVP'dir.
+Yan Yana, deprem öncesinde bina ve hane bilgilerini kaydetmeye; deprem tatbikatı sırasında sakinlerden durum bildirimi toplamaya ve bina içindeki komşu gözlemlerini paylaşmaya yönelik bir prototiptir. Android uygulaması Flutter ile, yerel demo servisi FastAPI ve SQLite ile geliştirilmiştir.
 
-## MVP önceliği
+## Proje yapısı
 
-12 saatlik geliştirme süresi için önce Android'de gösterilebilir temel akış hedeflenir: rol seçimi, yönetici/sakin/ekip giriş ekranları, bina ve daire kaydı, sakin yoklaması, yön/cephe bazlı olası konum bilgisi ve ekip görünümü. Kullanıcıdan oda krokisi çizmesi beklenmez. Konum; kat, daire ve sakin tarafından seçilen yön/cephe (ör. bahçeye bakan, yola bakan, kuzey/doğu) ile kaydedilir.
+- `mobile/` — Flutter Android uygulaması
+- `backend/` — FastAPI demo servisi
+- `algorithm/` — bildirimleri birleştirme ve öncelik sıralama çalışmaları
+- `docs/` — mimari, veri ve API notları
+- `data/` — yerel demo verileri ve SQLite veritabanı
+- `shared/fixtures/` — ortak örnek veriler
 
-Kişi yanıt vermedi diye sistem enkaz altında olduğunu varsaymaz. Her bilgi kaynağı ve son güncelleme ayrı gösterilir; olası konum kesin konum olarak sunulmaz. Komşu bildirimi yardımcı bir ihbar olarak alınır, doğrulama durumu görünür biçimde belirtilir.
+## Gereksinimler
 
-## Yapı
+- Flutter SDK ve Android SDK
+- Android emülatörü veya USB hata ayıklaması açık Android cihaz
+- Python 3.10 veya üzeri
 
-- `mobile/`: Flutter Android istemcisi
-- `backend/`: FastAPI servisleri
-- `algorithm/`: bildirimleri birleştirme ve öncelik sıralama kuralları
-- `docs/`: mimari, veri ve API notları
-- `data/`: yerel geliştirme verileri (gerçek kişisel veri koymayın)
-- `shared/fixtures/`: sentetik ortak örnek veriler
+Android SDK lisansları henüz kabul edilmediyse `flutter doctor --android-licenses` komutunu çalıştırın.
 
-## Başlangıç
+## Yerel demo
 
-Mobil istemci manifesti ve Android platform dosyaları hazırdır. Flutter SDK gereklidir. Android lisansları henüz kabul edilmediyse Android derlemesi veya cihazda çalıştırma öncesinde `flutter doctor --android-licenses` komutunu kullanıcı çalıştırıp lisansları inceleyerek kabul etmelidir.
+### 1. Backend’i başlatın
 
-Backend bağımlılıkları `requirements.txt` dosyasındadır. Yerel çalıştırma:
+Depo kökünde bir terminal açın. İlk kurulumda bağımlılıkları kurun:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn app.main:app --reload --app-dir backend
+python -m pip install -r requirements.txt
 ```
 
-API dokümantasyonu yerel sunucu çalışırken `/docs` yolunda açılır. Ayar örnekleri `.env.example` dosyasındadır; gerçek sırları repoya eklemeyin.
+Ardından sunucuyu başlatın:
 
-## Kapsam notu
+```powershell
+python -m uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000
+```
 
-Bu prototip profesyonel arama kurtarma kararlarının yerine geçmez. Yalnızca kayıtlı ve bildirilen bilgileri, belirsizliğiyle birlikte ekiplerin incelemesine sunar.
+Windows’ta depo kökündeki `run_backend_demo.bat` dosyasını da çalıştırabilirsiniz. Demo sırasında sunucu penceresini açık tutun. Servisin durumu `http://127.0.0.1:8000/health`, API belgeleri `http://127.0.0.1:8000/docs` adresindedir. Backend kodu güncellendikten sonra sunucuyu kapatıp yeniden başlatın.
 
-## Ekran akışı durumu
+SQLite veritabanı varsayılan olarak `data/bina_karti_demo.sqlite3` konumuna yazılır. Sunucuyu çalıştıran bilgisayar bu veritabanının sahibidir.
 
-1. Rol seçimi — hazır.
-2. Bina yöneticisi giriş/kayıt — arayüz ve form doğrulaması hazır; Firebase kimlik doğrulaması bağlı değil. UI testi için geçerli form 3. ekrana ilerler.
-3. Bina oluşturma — arayüz ve form doğrulaması hazır; bina bilgileri kaydedilmez, harita düğmesi örnek etkileşimdir.
-4. Daire oluşturma — katlara otomatik dağıtım, daire kodu üretme/kopyalama ve yön/cephe düzenleme hazır. Veriler bellekte tutulur.
-5. Hane yönetimi — daire seçimi, sakin ekleme/listeleme/silme ve sayaçlar hazır. Veriler bellekte tutulur.
+### 2. Emülatörde çalıştırın
 
-Firebase/Firestore bağlantısı yoktur; uygulama kapanınca daire, katılım kodu ve sakin kayıtları kaybolur.
-
-6. Yönetici paneli — Ekran 5 tamamlanınca bina adı, daireler ve sakinler bellekte aktarılır. Sayaçlar gerçek oturum verisinden hesaplanır; Hane ve sakin yönetimi ile Katılım kodları araçları aynı veriyi gösterir.
-
-7. Sakin ana sayfası — Bina Sakini rolüne bağlandı. Bu gece konumu, hazırlık halkası ve 6 aylık kontrol mevcut. Bina/hane örnekleri sentetiktir ve yönetici kurulum verisine bağlı değildir. Yoklama ve Binalarım ekranlarına geçiş çalışır; profil ve bildirim modülleri yer tutucudur.
-
-8. Sakin yoklama — “Durumumu bildir” CTA’sı ve alt menüdeki Yoklama buraya açılır. Güvendeyim, yardıma ihtiyacım var ve binada değilim seçenekleri ile isteğe bağlı yardım açıklaması bulunur. Bildirim yalnızca ekranda demo olarak tutulur; API/çevrimdışı kuyruk bağlantısı yoktur.
-
-9. Binalarım — alt menüden açılır; örnek bina/daire kartı ve katılım kodu girme arayüzü bulunur. Kod doğrulaması ve bina verisi bağlantısı henüz yoktur.
-
-
-
-## Mobil uygulamayı çalıştırma
-
-Flutter SDK kurulduktan sonra uygulamayı analiz edip başlatın:
+Backend çalışırken ikinci bir terminal açın:
 
 ```powershell
 Set-Location mobile
 flutter pub get
-flutter analyze
 flutter run
 ```
 
-Android emülatörü veya USB hata ayıklaması açık bir Android cihaz gerekir.
+Android emülatöründe uygulama varsayılan olarak bilgisayarın backend’ine `http://10.0.2.2:8000` üzerinden ulaşır.
 
+### 3. Gerçek Android telefonda çalıştırın
 
+Telefonu ve backend’i çalıştıran bilgisayarı aynı Wi-Fi ağına bağlayın. Bilgisayarın yerel IPv4 adresini bulun (`ipconfig`), sonra APK’yı bu adresle üretin:
+
+```powershell
+Set-Location mobile
+flutter build apk --release --dart-define=API_BASE_URL=http://192.168.1.10:8000
+```
+
+`192.168.1.10` yerine bilgisayarınızın yerel adresini yazın. APK `build/app/outputs/flutter-apk/app-release.apk` altında oluşur. Windows güvenlik duvarı sorarsa özel ağlarda Python erişimine izin verin. Telefon backend’i göremezse önce sunucunun açık olduğunu, iki cihazın aynı Wi-Fi’da bulunduğunu ve IP adresinin değişmediğini kontrol edin.
+
+## Demo akışları
+
+- Yönetici yeni bina ekleyebilir; her kat için daireler ve benzersiz sekiz karakterli katılım kodları oluşturulur.
+- Yönetici ekranı bu uygulamada daha önce kaydedilmiş binaları listeler. Var olan binaya giriş, yeni bina oluşturma işleminden ayrıdır. Bina kimlikleri uygulamanın yerel ayarlarında tutulur.
+- Sakin daire koduyla binaya katılabilir. Sunucuya aynı daireden farklı telefonlarla katılan kişiler ayrı sakin kayıtları olarak görünür.
+- Yönetici deprem tatbikatı başlatıp bitirebilir. Uygulama açıkken katılımcılar deprem olaylarını yaklaşık üç saniyede bir kontrol eder.
+- Sakin `Güvendeyim`, `Yardıma ihtiyacım var` veya `Binada değilim` durumlarından birini gönderebilir; aile üyeleri için de durum bildirebilir.
+- Komşu bir kişiyi gördüğünde `seen` (muhtemelen güvende), görmediğinde `not_seen` gözlemini gönderebilir. Gözlemler aktif olay boyunca sunucuda saklanır ve bina durum ekranındaki düzenli yenilemelerde korunur. Bu gözlem, kişinin kendi “güvendeyim” bildirimini değiştirmez.
+- Yönetici katılım kodlarını ve katılan daireleri izleyebilir. Katılım sayısı kat ve daire numarası birlikte eşleştirilerek güncellenir.
+- Harita ekranı kayıt ve yoklama sayılarını API’den alır.
+
+## API özeti
+
+- `POST /api/buildings` — bina, kat ve daire kayıtlarını oluşturur.
+- `POST /api/join` — daire koduyla sakin kaydı oluşturur veya aynı cihaz kaydını günceller.
+- `GET /api/buildings/{id}` — bina, daire kodları ve katılım sayılarını döndürür.
+- `POST /api/buildings/{id}/incidents/simulate` — deprem tatbikatı başlatır.
+- `POST /api/incidents/{id}/check-ins` — kişinin ve hanesindeki bağımlıların durumunu kaydeder.
+- `POST /api/incidents/{id}/observations` — komşunun bir sakin veya hane üyesi için `seen` / `not_seen` gözlemini kaydeder.
+- `GET /api/buildings/{id}/status` — daire ve kişi durumlarıyla komşu gözlemlerini döndürür.
+- `GET /api/events?device_id=...&after_id=...` — uygulama açıkken deprem olaylarını verir.
+- `GET /api/map/heat` — binaların katılım ve yoklama özetini döndürür.
+- `POST /api/apartments/{id}/renew-code` — daire kodunu yeniler.
+- `POST /api/incidents/{id}/end` — tatbikatı bitirir.
+
+Ayrıntılı örnekler [`docs/api.md`](docs/api.md) içindedir.
+
+## Demo sınırları
+
+Bu servis yerel demo içindir. Kimlik doğrulaması ve yönetici yetkilendirmesi yoktur; internete açık çalıştırmayın. Uygulama arka plandayken gerçek işletim sistemi bildirimi gönderilmez; FCM/APNs entegrasyonu ve cihaz kayıtları bu prototipte yoktur. Uygulama açıkken olay sorgulaması yapılır.
+
+Gerçek kullanımdan önce kimlik doğrulama ve erişim denetimi, TLS, kısıtlı CORS, kötüye kullanım önleme, veritabanı geçişleri, açık rıza ve saklama kuralları, denetim kayıtları ve push bildirim altyapısı gerekir. Demo sırasında sentetik veri kullanın.
+
+Yanıt gelmemesi kişinin tehlikede olduğunu kanıtlamaz; `no_response` olarak gösterilir. Komşu gözlemi de kesin güvenlik doğrulaması değildir. Prototip profesyonel arama kurtarma kararlarının yerine geçmez.
+
+## Diğer belgeler
+
+- API uçları: [`docs/api.md`](docs/api.md)
+- Mimari ve veri ilkeleri: [`docs/architecture.md`](docs/architecture.md)
+- Flutter uygulaması ve derleme: [`mobile/README.md`](mobile/README.md)

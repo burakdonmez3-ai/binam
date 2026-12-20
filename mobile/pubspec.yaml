@@ -7,11 +7,16 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  http: ^1.4.0
+  maplibre: ^0.4.1
   material_ui: ^1.14.0
+  shared_preferences: ^2.5.3
 dev_dependencies:
   flutter_lints: ^6.0.0
 flutter:
   uses-material-design: true
+  assets:
+    - assets/yan_yana_logo.png
 
 
 

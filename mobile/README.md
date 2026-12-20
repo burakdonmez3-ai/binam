@@ -1,17 +1,31 @@
-# bina_karti
+# Yan Yana Android uygulaması
 
-A new Flutter project.
+Flutter uygulaması, yerel FastAPI demo sunucusuyla bina, daire katılımı, deprem yoklaması ve komşu gözlemlerini paylaşır.
 
-## Getting Started
+## Çalıştırma
 
-This project is a starting point for a Flutter application.
+Önce depo kökünde `run_backend_demo.bat` dosyasını açıp sunucuyu çalışır bırakın.
 
-A few resources to get you started if this is your first Flutter project:
+Emülatörde:
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+```powershell
+flutter pub get
+flutter run
+```
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+Emülatör varsayılan olarak `http://10.0.2.2:8000` adresini kullanır.
+
+Gerçek telefona release APK üretmek için bilgisayarın aynı Wi-Fi’daki IPv4 adresini `ipconfig` ile bulun:
+
+```powershell
+flutter build apk --release --dart-define=API_BASE_URL=http://192.168.1.10:8000
+```
+
+Örnekteki IP’yi kendi bilgisayar adresinizle değiştirin. APK `build/app/outputs/flutter-apk/app-release.apk` konumundadır. Android Studio’dan açmak için `mobile/` klasörünü proje olarak seçin. Backend kodu güncellendiyse önce çalışan sunucuyu yeniden başlatın.
+
+## Durum ve yönetici akışları
+
+- Kayıtlı yönetici binaları cihazda saklanır ve yönetici giriş ekranında tekrar açılabilir. Yeni bina eklemek ayrı bir eylemdir.
+- Daire katılım sayısı, kat ve daire numarası birlikte eşleştirilerek gösterilir.
+- `Gördüm · muhtemelen güvende` ve `Görmedim · teyit bekliyor` gözlemleri aktif deprem olayıyla birlikte backend’e yazılır; ekrandaki otomatik yenileme bunları silmez.
+- Bir kişinin kendi doğrudan güvenlik bildirimi, komşu gözlemiyle değiştirilmez.
