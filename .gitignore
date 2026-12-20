@@ -1,0 +1,28 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins*
+.packages
+build/
+**/android/.gradle/
+
+# Local settings and secrets
+.env
+.env.*.local
+
+# Local databases and generated exports
+data/*.db
+data/*.sqlite*
+*.apk
+*.aab
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
