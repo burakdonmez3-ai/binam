@@ -29,3 +29,6 @@ flutter build apk --release --dart-define=API_BASE_URL=http://192.168.1.10:8000
 - Daire katılım sayısı, kat ve daire numarası birlikte eşleştirilerek gösterilir.
 - `Gördüm · muhtemelen güvende` ve `Görmedim · teyit bekliyor` gözlemleri aktif deprem olayıyla birlikte backend’e yazılır; ekrandaki otomatik yenileme bunları silmez.
 - Bir kişinin kendi doğrudan güvenlik bildirimi, komşu gözlemiyle değiştirilmez.
+- Deprem tatbikatı olayı aktif uygulamalara tek kez açılır; eski bitmiş tatbikatlar tekrar gösterilmez. Android bildirim izni verilmişse yerel bildirim gösterilir.
+- Durum gönderme düğmesi istek sürerken kilitlenir. Hane üyelerinin seçilmiş durumları tek istekte, kişi başına ayrı değer olarak gönderilir.
+- FCM/APNs olmadığı için uygulama tamamen kapalıyken güvenilir push bildirimi gönderilmez.

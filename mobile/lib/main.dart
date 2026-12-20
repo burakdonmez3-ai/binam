@@ -38,14 +38,17 @@ class BinaKartiApp extends StatefulWidget {
 
 class _BinaKartiAppState extends State<BinaKartiApp>
     with WidgetsBindingObserver {
+  static const _notificationChannel = MethodChannel('yan_yana/notifications');
   Timer? _eventTimer;
   int _lastEventId = 0;
-  String? _openedIncident;
+  final Set<String> _openedIncidents = {};
+  bool _pollingEvents = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _requestNotificationPermission();
     _pollEvents();
     _eventTimer =
         Timer.periodic(const Duration(seconds: 3), (_) => _pollEvents());
@@ -64,26 +67,51 @@ class _BinaKartiAppState extends State<BinaKartiApp>
   }
 
   Future<void> _pollEvents() async {
+    if (_pollingEvents) return;
+    _pollingEvents = true;
     try {
       final result = await BackendApi.pollEvents(_lastEventId);
-      _lastEventId = (result['last_id'] as num?)?.toInt() ?? _lastEventId;
+      final nextEventId = (result['last_id'] as num?)?.toInt() ?? _lastEventId;
       final events = (result['events'] as List? ?? const []);
-      for (final raw in events) {
-        final event = Map<String, dynamic>.from(raw as Map);
-        if (event['kind'] != 'earthquake_started') continue;
-        final incidentId = event['incident_id'] as String;
-        if (_openedIncident == incidentId) continue;
-        _openedIncident = incidentId;
-        await BackendApi.setIncident(incidentId);
-        final navigator = BinaKartiApp.navigatorKey.currentState;
-        if (navigator != null) {
-          navigator.push(MaterialPageRoute<void>(
-            builder: (_) => const EarthquakeModeScreen(),
-          ));
-        }
+      final started = events
+          .map((raw) => Map<String, dynamic>.from(raw as Map))
+          .where((event) => event['kind'] == 'earthquake_started')
+          .toList();
+      if (started.isEmpty) {
+        _lastEventId = nextEventId;
+        return;
       }
+      final navigator = BinaKartiApp.navigatorKey.currentState;
+      // Keep the cursor unchanged until the first Flutter frame has installed
+      // the navigator; otherwise the initial alert could be consumed unseen.
+      if (navigator == null) return;
+      _lastEventId = nextEventId;
+      // Handle only the newest active incident so old or concurrent poll results
+      // cannot stack duplicate earthquake screens and status prompts.
+      final event = started.last;
+      final incidentId = event['incident_id'] as String;
+      if (!_openedIncidents.add(incidentId)) return;
+      await BackendApi.setIncident(incidentId);
+      try {
+        await _notificationChannel.invokeMethod<void>('showEarthquake');
+      } catch (_) {
+        // The Android notification permission can be denied; the in-app alert remains.
+      }
+      navigator.push(MaterialPageRoute<void>(
+        builder: (_) => const EarthquakeModeScreen(),
+      ));
     } catch (_) {
       // Backend may be starting; the next foreground poll retries.
+    } finally {
+      _pollingEvents = false;
+    }
+  }
+
+  Future<void> _requestNotificationPermission() async {
+    try {
+      await _notificationChannel.invokeMethod<bool>('requestPermission');
+    } catch (_) {
+      // Web and unsupported platforms use the in-app earthquake screen only.
     }
   }
 
@@ -1949,6 +1977,7 @@ class _ManagerCodeScreenState extends State<ManagerCodeScreen> {
   String? _buildingId;
   String? _saveError;
   bool _saving = true;
+  bool _simulating = false;
   Timer? _refreshTimer;
 
   @override
@@ -2020,8 +2049,10 @@ class _ManagerCodeScreenState extends State<ManagerCodeScreen> {
   }
 
   Future<void> _simulate() async {
+    if (_simulating) return;
     final id = _buildingId;
     if (id == null) return;
+    setState(() => _simulating = true);
     try {
       final result = await BackendApi.simulate(id);
       await BackendApi.setIncident(result['id'] as String);
@@ -2037,6 +2068,8 @@ class _ManagerCodeScreenState extends State<ManagerCodeScreen> {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(error.message)));
       }
+    } finally {
+      if (mounted) setState(() => _simulating = false);
     }
   }
 
@@ -2256,9 +2289,17 @@ class _ManagerCodeScreenState extends State<ManagerCodeScreen> {
             SizedBox(
               height: 51,
               child: FilledButton.icon(
-                onPressed: _buildingId == null ? null : _simulate,
-                icon: const Icon(Icons.campaign_outlined),
-                label: const Text('Bina tatbikatı başlat'),
+                onPressed:
+                    _buildingId == null || _simulating ? null : _simulate,
+                icon: _simulating
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.campaign_outlined),
+                label: Text(_simulating
+                    ? 'Tatbikat başlatılıyor…'
+                    : 'Bina tatbikatı başlat'),
                 style: FilledButton.styleFrom(
                     backgroundColor: AppColors.espresso,
                     foregroundColor: Colors.white),
@@ -7667,13 +7708,16 @@ class EarthquakeModeScreen extends StatefulWidget {
 class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
   String? _response;
   DateTime? _respondedAt;
+  bool _sending = false;
 
   Future<void> _respond(String value) async {
+    if (_sending || _response == value) return;
     final status = switch (value) {
       'Güvendeyim' => 'safe',
       'Yardıma ihtiyacım var' => 'need_help',
       _ => 'not_in_building',
     };
+    setState(() => _sending = true);
     try {
       await BackendApi.checkIn(status);
       if (!mounted) return;
@@ -7691,6 +7735,8 @@ class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(error.message)));
       }
+    } finally {
+      if (mounted) setState(() => _sending = false);
     }
   }
 
@@ -7811,7 +7857,7 @@ class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: () => _respond(value),
+        onTap: _sending ? null : () => _respond(value),
         child: Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
@@ -7836,8 +7882,15 @@ class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
                       style: const TextStyle(
                           color: Color(0xFF75695F), fontSize: 12, height: 1.4))
                 ])),
-            Icon(selected ? Icons.check_circle : Icons.chevron_right_rounded,
-                color: color),
+            if (_sending)
+              SizedBox(
+                  width: 18,
+                  height: 18,
+                  child:
+                      CircularProgressIndicator(strokeWidth: 2, color: color))
+            else
+              Icon(selected ? Icons.check_circle : Icons.chevron_right_rounded,
+                  color: color),
           ]),
         ),
       ),
@@ -7942,6 +7995,8 @@ class _ResidentCheckInScreenState extends State<ResidentCheckInScreen> {
   String? _selectedStatus;
   String? _submittedStatus;
   DateTime? _submittedAt;
+  String _submittedDependentState = '';
+  bool _submittingCheckIn = false;
   int? _selectedFloor;
   late final List<BuildingStatusEntry> _buildingStatuses;
   Timer? _statusTimer;
@@ -8047,22 +8102,44 @@ class _ResidentCheckInScreenState extends State<ResidentCheckInScreen> {
   }
 
   Future<void> _submitCheckIn() async {
+    if (_submittingCheckIn) return;
     if (_selectedStatus == null) {
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('Lütfen durumunu seç.')));
       return;
     }
+    final selectedDependents = widget.household
+        .where((person) => person.checkInStatus != 'unknown')
+        .toList();
+    final dependentSignature = selectedDependents
+        .map((person) => '${person.name}:${person.checkInStatus}')
+        .join('|');
+    if (_selectedStatus == _submittedStatus &&
+        dependentSignature == _submittedDependentState) {
+      return;
+    }
 
+    setState(() => _submittingCheckIn = true);
     try {
       await BackendApi.checkIn(_selectedStatus!,
           details: _detailsController.text.trim(),
-          dependentNames:
-              widget.household.map((person) => person.name).toList());
+          dependentStatuses: selectedDependents
+              .map((person) => {
+                    'display_name': person.name,
+                    'status': switch (person.checkInStatus) {
+                      'safe' => 'safe',
+                      'help' => 'need_help',
+                      'not_here' => 'not_in_building',
+                      _ => 'safe',
+                    },
+                  })
+              .toList());
       final now = DateTime.now();
       if (!mounted) return;
       setState(() {
         _submittedStatus = _selectedStatus;
         _submittedAt = now;
+        _submittedDependentState = dependentSignature;
         for (final person in widget.household) {
           if (person.checkInStatus != 'unknown') person.checkInAt ??= now;
         }
@@ -8070,8 +8147,12 @@ class _ResidentCheckInScreenState extends State<ResidentCheckInScreen> {
       await _loadBuildingStatuses();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-              content: Text('Durumun sunucuya gönderildi.'),
+          SnackBar(
+              content: Text(widget.household
+                      .where((person) => person.checkInStatus != 'unknown')
+                      .isEmpty
+                  ? 'Durumun sunucuya gönderildi.'
+                  : 'Durumun ve seçtiğin hane üyelerinin durumları gönderildi.'),
               behavior: SnackBarBehavior.floating),
         );
       }
@@ -8080,6 +8161,8 @@ class _ResidentCheckInScreenState extends State<ResidentCheckInScreen> {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(error.message)));
       }
+    } finally {
+      if (mounted) setState(() => _submittingCheckIn = false);
     }
   }
 
@@ -8225,10 +8308,10 @@ class _ResidentCheckInScreenState extends State<ResidentCheckInScreen> {
                 width: double.infinity,
                 height: 54,
                 child: FilledButton.icon(
-                  onPressed: _submitCheckIn,
+                  onPressed: _submittingCheckIn ? null : _submitCheckIn,
                   icon: const Icon(Icons.send_rounded),
-                  label: const Text(
-                    'Durumumu bildir',
+                  label: Text(
+                    _submittingCheckIn ? 'Gönderiliyor…' : 'Durumumu bildir',
                     style: TextStyle(fontWeight: FontWeight.bold),
                   ),
                   style: FilledButton.styleFrom(

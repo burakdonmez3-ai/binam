@@ -134,11 +134,17 @@ class JoinInput(BaseModel):
     device_id: str = Field(min_length=6, max_length=100)
 
 
+class DependentStatusInput(BaseModel):
+    display_name: str = Field(min_length=1, max_length=80)
+    status: Literal["safe", "need_help", "not_in_building"]
+
+
 class CheckInInput(BaseModel):
     resident_id: str
     status: Literal["safe", "need_help", "not_in_building"]
     details: str = Field(default="", max_length=500)
     dependent_names: list[str] = Field(default_factory=list, max_length=30)
+    dependent_statuses: list[DependentStatusInput] = Field(default_factory=list, max_length=30)
 
 
 class NeighborObservationInput(BaseModel):
@@ -280,8 +286,12 @@ def submit_checkin(incident_id: str, payload: CheckInInput) -> dict:
         )
         apartment_id = resident["apartment_id"]
         dependent_count = 0
-        for raw_name in payload.dependent_names:
-            name = raw_name.strip()[:80]
+        dependent_reports = payload.dependent_statuses or [
+            DependentStatusInput(display_name=name, status=payload.status)
+            for name in payload.dependent_names
+        ]
+        for dependent_report in dependent_reports:
+            name = dependent_report.display_name.strip()[:80]
             if not name:
                 continue
             conn.execute("INSERT OR IGNORE INTO dependents VALUES (?, ?, ?, ?)",
@@ -293,7 +303,7 @@ def submit_checkin(incident_id: str, payload: CheckInInput) -> dict:
                 "ON CONFLICT(incident_id,dependent_id) DO UPDATE SET status=excluded.status,"
                 "details=excluded.details,reported_by_id=excluded.reported_by_id,created_at=excluded.created_at",
                 (str(uuid.uuid4()), incident_id, dependent["id"], payload.resident_id,
-                 payload.status, payload.details.strip(), timestamp),
+                 dependent_report.status, payload.details.strip(), timestamp),
             )
             dependent_count += 1
         conn.execute("INSERT INTO events(building_id,incident_id,kind,created_at) VALUES(?,?,?,?)",
@@ -432,6 +442,7 @@ def poll_events(device_id: str, after_id: int = 0) -> dict:
         rows = conn.execute(
             "SELECT e.* FROM events e JOIN residents r ON r.device_id=? "
             "JOIN apartments a ON a.id=r.apartment_id AND a.building_id=e.building_id "
+            "JOIN incidents i ON i.id=e.incident_id AND i.state='active' "
             "WHERE e.id>? ORDER BY e.id LIMIT 100", (device_id, after_id)
         ).fetchall()
         events = [dictrow(row) for row in rows]

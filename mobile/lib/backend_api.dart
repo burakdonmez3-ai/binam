@@ -120,7 +120,8 @@ class BackendApi {
       _request('POST', '/api/incidents/$incidentId/end', body: const {});
 
   static Future<Map<String, dynamic>> checkIn(String status,
-      {String details = '', List<String> dependentNames = const []}) async {
+      {String details = '',
+      List<Map<String, String>> dependentStatuses = const []}) async {
     final prefs = await SharedPreferences.getInstance();
     final incidentId = prefs.getString(_incidentKey);
     final residentId = prefs.getString(_residentKey);
@@ -132,7 +133,7 @@ class BackendApi {
       'resident_id': residentId,
       'status': status,
       'details': details,
-      'dependent_names': dependentNames,
+      'dependent_statuses': dependentStatuses,
     });
   }
 
